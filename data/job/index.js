@@ -421,11 +421,12 @@ Use the box below to update the URL`, {
     }
 
     if (!isAuto) {
-      // try to rename
-      if (myGet.meta.name && myGet.meta.ext && file.move) {
+      // try to rename (skip for unified V+A entries that already use canonical episode naming)
+      const activeEntry = document.querySelector('[data-active=true]');
+      if (myGet.meta.name && myGet.meta.ext && file.move && activeEntry?.dataset?.unified !== 'true') {
         const name = myGet.meta.name + '.' + myGet.meta.ext;
         if (name !== file.name) {
-          const input = document.querySelector('[data-active=true] input[data-id=rename]');
+          const input = activeEntry?.querySelector('input[data-id=rename]');
           if (input) {
             input.disabled = false;
             input.onclick = e => {
@@ -690,6 +691,58 @@ const run = async (div, picked, button) => {
         reader.readAsText(div.entry, 'utf-8');
       });
     }
+    else if (div.entry?.isUnified && div.entry.unifiedKind === 'pair' && div.entry.unifiedVideoUrl && div.entry.unifiedAudioUrl) {
+      const {unifiedVideoUrl, unifiedAudioUrl, unifiedAudioInitiator} = div.entry;
+      const isManifestUrl = u => /\.(?:m3u8|mpd)(?:[?#]|$)|[?&](?:format|type)=(?:m3u8|mpd|hls|dash)/i.test(String(u || ''));
+      const fetchAudioSegments = async audioUrl => {
+        if (!isManifestUrl(audioUrl)) {
+          return [{uri: audioUrl}];
+        }
+        let collected = [];
+        await parse(audioUrl, file, undefined, undefined, async segs => {
+          collected = segs;
+        });
+        return collected;
+      };
+
+      const needScopedAudioReferer = Boolean(
+        unifiedAudioInitiator &&
+        /^https?:\/\//i.test(unifiedAudioInitiator) &&
+        unifiedAudioInitiator !== div.entry.initiator
+      );
+      if (needScopedAudioReferer) {
+        await self.refererNet?.addScoped?.('unified-audio', [unifiedAudioUrl], unifiedAudioInitiator);
+      }
+
+      try {
+        if (isManifestUrl(unifiedVideoUrl)) {
+          document.title = 'Parsing unified V+A manifests ...' + queueLabel;
+          document.body.dataset.mode = 'parse';
+          await parse(unifiedVideoUrl, file, undefined, undefined, async (segments, targetFile, codec, muxInfo) => {
+            let effectiveMux = muxInfo || null;
+            if (!effectiveMux?.audioSegments?.length) {
+              const aSegs = await fetchAudioSegments(unifiedAudioUrl);
+              if (aSegs.length) {
+                effectiveMux = {audioSegments: aSegs, audioMeta: {uri: unifiedAudioUrl}};
+              }
+            }
+            document.title = 'Downloading [V+A] ' + (segments[0]?.base || unifiedVideoUrl) + queueLabel;
+            return download(segments, targetFile, codec, null, effectiveMux);
+          });
+        }
+        else {
+          document.title = 'Preparing unified V+A download ...' + queueLabel;
+          const aSegs = await fetchAudioSegments(unifiedAudioUrl);
+          const effectiveMux = aSegs.length ? {audioSegments: aSegs, audioMeta: {uri: unifiedAudioUrl}} : null;
+          await download([{uri: unifiedVideoUrl}], file, '', null, effectiveMux);
+        }
+      }
+      finally {
+        if (needScopedAudioReferer) {
+          await self.refererNet?.removeScoped?.('unified-audio');
+        }
+      }
+    }
     else {
       if (helper.downloadable(div)) {
         document.title = 'Downloading ' + div.entry.url + queueLabel;
@@ -700,7 +753,7 @@ const run = async (div, picked, button) => {
       else {
         document.title = 'Parsing M3U8 manifest ...' + queueLabel;
         document.body.dataset.mode = 'parse';
-        const allUrls = [...document.querySelectorAll('#hrefs .entry')].map(el => el.entry?.url).filter(Boolean);
+        const allUrls = [...document.querySelectorAll('#hrefs .entry:not(.entry-unified)')].map(el => el.entry?.url).filter(Boolean);
         const siblingAudioUrl = self.StreamMuxer?.findPairedAudioUrl?.(div.entry.url, allUrls) || null;
         await parse(div.entry.url, file, undefined, undefined, async (segments, targetFile, codec, muxInfo) => {
           let effectiveMux = muxInfo || null;

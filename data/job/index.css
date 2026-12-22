@@ -588,6 +588,29 @@ kbd {
   color: var(--text-muted);
 }
 
+.entry-unified span[data-id="name"] {
+  max-width: 34ch !important;
+  color: var(--accent-hover) !important;
+  font-weight: 700 !important;
+}
+
+.entry-unified span[data-id="extracted-name"] {
+  color: var(--ok) !important;
+  font-style: normal !important;
+  font-weight: 600 !important;
+}
+
+.entry-unified span[data-id="ext"] {
+  background: rgba(56, 189, 248, 0.2) !important;
+  color: #7dd3fc !important;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+}
+
+.entry-unified span[data-id="href"] {
+  border-color: rgba(56, 189, 248, 0.35) !important;
+  color: var(--text-primary) !important;
+}
+
 #hrefs span[data-id="name"] {
   max-width: 22ch;
   font-weight: 500;

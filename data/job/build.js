@@ -1,4 +1,120 @@
-/* global MyGet, args, tabId */
+/* global MyGet, args, tabId, helper */
+
+const shortUrlName = rawUrl => {
+  try {
+    const p = new URL(rawUrl).pathname;
+    const base = p.slice(p.lastIndexOf('/') + 1) || 'stream';
+    return base.replace(/\.(?:m3u8|mpd|mp4|m4a|mkv|ts|webm)$/i, '') || base;
+  }
+  catch (e) {
+    return 'stream';
+  }
+};
+
+const upsertUnifiedEntry = async incomingEntries => {
+  if (!self.StreamMuxer?.detectUnifiedPair) {
+    return;
+  }
+  const hrefs = document.getElementById('hrefs');
+  const t = document.getElementById('entry');
+  if (!hrefs || !t) {
+    return;
+  }
+
+  const existing = [...hrefs.querySelectorAll('.entry:not(.entry-unified)')]
+    .filter(el => el.dataset.blocked !== 'true' && el.entry?.url)
+    .map(el => el.entry);
+  const incoming = [...(incomingEntries?.values?.() || [])]
+    .filter(e => !(e instanceof File) && e?.url && !e.blocked?.value);
+
+  const detected = self.StreamMuxer.detectUnifiedPair([...existing, ...incoming]);
+  if (!detected) {
+    return;
+  }
+
+  const baseName = await helper.resolveEpisodeBaseName({
+    title: args.get('title') || '',
+    href: args.get('href') || '',
+    tabId
+  });
+  const df = (document.getElementById('default-format')?.value || 'mkv').toUpperCase();
+
+  for (const old of hrefs.querySelectorAll('.entry-unified')) {
+    old.remove();
+  }
+
+  const clone = document.importNode(t.content, true);
+  const div = clone.querySelector('label');
+  const en = clone.querySelector('[data-id=name]');
+  const exn = clone.querySelector('[data-id=extracted-name]');
+  const ex = clone.querySelector('[data-id=ext]');
+  const sz = clone.querySelector('[data-id=size]');
+  const hr = clone.querySelector('[data-id=href]');
+  const copyBtn = clone.querySelector('input[data-id=copy]');
+  const renameBtn = clone.querySelector('input[data-id=rename]');
+
+  div.classList.add('entry-unified');
+  div.dataset.unified = 'true';
+  div.dataset.blocked = 'false';
+
+  en.textContent = en.title = baseName;
+  exn.textContent = 'Vidéo + Audio';
+  exn.title = 'Flux vidéo et audio unifiés';
+  ex.textContent = `V+A ${df}`;
+  sz.textContent = 'V+A';
+  if (renameBtn) {
+    renameBtn.disabled = true;
+  }
+
+  const meta = {
+    name: baseName,
+    gname: baseName,
+    ext: 'm3u8',
+    unified: true
+  };
+
+  if (detected.kind === 'pair') {
+    const {videoEntry, audioEntry} = detected;
+    hr.textContent = `${shortUrlName(videoEntry.url)} + ${shortUrlName(audioEntry.url)}`;
+    hr.title = `Vidéo : ${videoEntry.url}\nAudio : ${audioEntry.url}`;
+    div.entry = {
+      url: videoEntry.url,
+      initiator: videoEntry.initiator || audioEntry.initiator || args.get('href') || '',
+      isUnified: true,
+      unifiedKind: 'pair',
+      unifiedVideoUrl: videoEntry.url,
+      unifiedAudioUrl: audioEntry.url,
+      unifiedAudioInitiator: audioEntry.initiator || ''
+    };
+    copyBtn.onclick = e => navigator.clipboard.writeText(`${videoEntry.url}\n${audioEntry.url}`).then(() => {
+      e.target.value = 'Done';
+      setTimeout(() => e.target.value = 'Copy', 750);
+    }).catch(err => alert(err.message));
+  }
+  else {
+    const {manifestEntry} = detected;
+    hr.textContent = `${shortUrlName(manifestEntry.url)} (auto V+A)`;
+    hr.title = `Manifeste : ${manifestEntry.url}`;
+    div.entry = {
+      url: manifestEntry.url,
+      initiator: manifestEntry.initiator || args.get('href') || '',
+      isUnified: true,
+      unifiedKind: 'manifest',
+      unifiedManifestUrl: manifestEntry.url
+    };
+    copyBtn.onclick = e => navigator.clipboard.writeText(manifestEntry.url).then(() => {
+      e.target.value = 'Done';
+      setTimeout(() => e.target.value = 'Copy', 750);
+    }).catch(err => alert(err.message));
+  }
+
+  div.meta = meta;
+  hrefs.prepend(div);
+  const c = document.getElementById('hrefs-container');
+  if (c) {
+    c.scrollTop = 0;
+  }
+};
 
 const response = ({url, responseHeaders = []}) => {
   const headers = new Headers();
@@ -270,6 +386,7 @@ const addEntries = async entries => {
     counter += 1;
   }
 
+  await upsertUnifiedEntry(entries);
   document.body.dataset.mode = document.querySelector('form .entry') ? 'ready' : 'empty';
   document.title = 'DFWDownloader — ' + (args.get('title') || 'Nouvel onglet');
 };

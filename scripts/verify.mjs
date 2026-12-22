@@ -1256,4 +1256,107 @@ console.log(`MCP schema, handlers & docs OK (${tools.length} tools)`);
   console.log('Multi-click Play & dead-mirror fallback tests OK');
 }
 
+// 9. Unified V+A special entry & canonical episode naming tests (helper.js, muxer.js, build.js, index.js)
+{
+  const helperCode = fs.readFileSync(path.join(rootDir, 'data/job/helper.js'), 'utf8');
+  let mockDefaultFormat = 'mkv';
+  const helperCtx = {
+    self: {},
+    document: {
+      getElementById: id => id === 'default-format' ? {value: mockDefaultFormat} : null
+    },
+    URL,
+    Map,
+    Set,
+    RegExp,
+    Number,
+    String,
+    Array,
+    Object,
+    Promise,
+    Error,
+    isNaN,
+    clearTimeout,
+    setTimeout
+  };
+  vm.createContext(helperCtx);
+  vm.runInContext(helperCode + '\nthis.__helper = helper;', helperCtx);
+  const h = helperCtx.__helper;
+
+  assert.equal(
+    h.formatMediaEpisodeName({title: 'Dexter Resurection Saison 1 Episode 1 Streaming VF'}),
+    'Dexter.Resurection.s1.e1'
+  );
+  assert.equal(
+    h.formatMediaEpisodeName({title: "L'Attaque des Titans Saison 1 Episode 1 Streaming VOSTFR et VF sur FilmoFlix"}),
+    'L.Attaque.des.Titans.s1.e1'
+  );
+  assert.equal(
+    h.formatMediaEpisodeName({title: 'Dexter: Resurrection S02E10 VOSTFR'}),
+    'Dexter.Resurrection.s2.e10'
+  );
+  assert.equal(
+    h.formatMediaEpisodeName({title: 'Breaking Bad 3x07 Full HD'}),
+    'Breaking.Bad.s3.e7'
+  );
+  assert.equal(
+    h.formatMediaEpisodeName({
+      title: 'Streaming',
+      href: 'https://filmoflixi.best/serie/action-s/8003-dexter-resurection/2-saison/10-episode.html'
+    }),
+    'Dexter.Resurection.s2.e10'
+  );
+  assert.equal(
+    h.formatMediaEpisodeName({
+      title: 'Watch',
+      domInfo: {h1: 'Dexter Resurection', seasonText: 'Saison 1', episodeText: 'Episode 1'}
+    }),
+    'Dexter.Resurection.s1.e1'
+  );
+  assert.equal(
+    h.formatMediaEpisodeName({title: 'Inception Film Streaming VF | Site'}),
+    'Inception'
+  );
+
+  assert.equal(
+    h.options({meta: {name: 'Dexter.Resurection.s1.e1', gname: 'Dexter.Resurection.s1.e1', ext: 'm3u8', unified: true}}).suggestedName,
+    'Dexter.Resurection.s1.e1.mkv'
+  );
+  mockDefaultFormat = 'ts';
+  assert.equal(
+    h.options({meta: {name: 'Dexter.Resurection.s1.e1', gname: 'Dexter.Resurection.s1.e1', ext: 'm3u8', unified: true}}).suggestedName,
+    'Dexter.Resurection.s1.e1.ts'
+  );
+
+  // Unified pair detection in StreamMuxer
+  const pairRes = StreamMuxer.detectUnifiedPair([
+    {url: 'https://cdn.example/hls/master.m3u8'},
+    {url: 'https://sub.example/vtt/sub_fr.srt'},
+    {url: 'https://cdn.example/hls/index-v1.m3u8'},
+    {url: 'https://cdn.example/hls/index-a1.m3u8'}
+  ]);
+  assert.equal(pairRes?.kind, 'pair', 'Must detect explicit index-v1 + index-a1 pair');
+  assert.equal(pairRes.videoEntry.url, 'https://cdn.example/hls/index-v1.m3u8');
+  assert.equal(pairRes.audioEntry.url, 'https://cdn.example/hls/index-a1.m3u8');
+
+  const manifestRes = StreamMuxer.detectUnifiedPair([
+    {url: 'https://cdn.example/hls/master.m3u8'},
+    {url: 'https://sub.example/vtt/sub_fr.srt'}
+  ]);
+  assert.equal(manifestRes?.kind, 'manifest', 'Must fall back to master manifest when no explicit pair exists');
+  assert.equal(manifestRes.manifestEntry.url, 'https://cdn.example/hls/master.m3u8');
+
+  assert.equal(
+    StreamMuxer.detectUnifiedPair([{url: 'https://sub.example/vtt/sub_fr.srt'}]),
+    null,
+    'Subtitles-only list must not produce a unified entry'
+  );
+
+  const buildCode = fs.readFileSync(path.join(rootDir, 'data/job/build.js'), 'utf8');
+  const indexCode = fs.readFileSync(path.join(rootDir, 'data/job/index.js'), 'utf8');
+  assert.ok(buildCode.includes('upsertUnifiedEntry') && buildCode.includes('entry-unified'), 'build.js must insert unified V+A entry');
+  assert.ok(indexCode.includes("unifiedKind === 'pair'"), 'index.js must handle unified pair downloads');
+  console.log('Unified V+A entry & naming tests OK');
+}
+
 console.log('ALL VERIFICATION CHECKS PASSED');

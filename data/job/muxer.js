@@ -79,7 +79,101 @@
         }
         catch (e) {}
       }
+
+      // 3. Fallback: same origin audio-only playlist preferring matching extension (e.g. .m3u8 with .m3u8)
+      const vExt = (vName.match(/\.([a-z0-9]+)$/i)?.[1] || '').toLowerCase();
+      let crossDirAudio = null;
+      for (const c of candidates) {
+        try {
+          const cp = new URL(c);
+          if (cp.origin === vParsed.origin && isAudioOnlyUrl(c)) {
+            const cExt = (cp.pathname.match(/\.([a-z0-9]+)$/i)?.[1] || '').toLowerCase();
+            if (vExt && cExt === vExt) {
+              return c;
+            }
+            if (!crossDirAudio) {
+              crossDirAudio = c;
+            }
+          }
+        }
+        catch (e) {}
+      }
+      if (crossDirAudio) {
+        return crossDirAudio;
+      }
     }
+    return null;
+  };
+
+  const SUBTITLE_SKIP_RE = /\.(?:vtt|webvtt|srt|ass|ssa)(?:[?#]|$)/i;
+  const AD_HINT_RE = /(?:preview|thumb|sprite|trailer|sample|ad[_-])/i;
+  const MANIFEST_URL_RE = /\.(?:m3u8|mpd)(?:[?#]|$)|[?&](?:format|type)=(?:m3u8|mpd|hls|dash)/i;
+
+  const detectUnifiedPair = (entriesList = []) => {
+    const valid = entriesList.filter(e =>
+      e &&
+      typeof e.url === 'string' &&
+      /^https?:\/\//i.test(e.url) &&
+      !e.blocked?.value &&
+      !SUBTITLE_SKIP_RE.test(e.url) &&
+      !AD_HINT_RE.test(e.url)
+    );
+    if (!valid.length) {
+      return null;
+    }
+
+    const byUrl = new Map();
+    for (const e of valid) {
+      if (!byUrl.has(e.url)) {
+        byUrl.set(e.url, e);
+      }
+    }
+    const allUrls = [...byUrl.keys()];
+
+    // Priority 1: Explicit video + audio pair (video-only candidates first, then non-master media)
+    const videoCandidates = [
+      ...valid.filter(e => isVideoOnlyUrl(e.url)),
+      ...valid.filter(e =>
+        !isVideoOnlyUrl(e.url) &&
+        !isAudioOnlyUrl(e.url) &&
+        !/(?:master|manifest)[^/]*\.m3u8/i.test(e.url) &&
+        (MANIFEST_URL_RE.test(e.url) || /\.(?:mp4|mkv|webm|mov|m4v)(?:[?#]|$)/i.test(e.url))
+      )
+    ];
+
+    for (const vEntry of videoCandidates) {
+      const audioUrl = findPairedAudioUrl(vEntry.url, allUrls);
+      if (audioUrl && byUrl.has(audioUrl)) {
+        return {
+          kind: 'pair',
+          videoEntry: vEntry,
+          audioEntry: byUrl.get(audioUrl)
+        };
+      }
+    }
+
+    // Priority 2: Master / playlist / DASH manifest (auto V+A via mediaGroups.AUDIO)
+    const manifests = valid.filter(e => MANIFEST_URL_RE.test(e.url) && !isAudioOnlyUrl(e.url));
+    if (manifests.length) {
+      const rankManifest = url => {
+        if (/(?:master|manifest)[^/]*\.m3u8/i.test(url)) {
+          return 100;
+        }
+        if (/playlist[^/]*\.m3u8/i.test(url)) {
+          return 80;
+        }
+        if (/\.m3u8(?:[?#]|$)|[?&](?:format|type)=(?:m3u8|hls)/i.test(url)) {
+          return 60;
+        }
+        return 40;
+      };
+      manifests.sort((a, b) => rankManifest(b.url) - rankManifest(a.url));
+      return {
+        kind: 'manifest',
+        manifestEntry: manifests[0]
+      };
+    }
+
     return null;
   };
 
@@ -1028,6 +1122,7 @@
     isAudioOnlyUrl,
     isVideoOnlyUrl,
     findPairedAudioUrl,
+    detectUnifiedPair,
     mpeg2Crc32,
     findTsSyncOffset,
     parseTsInfo,

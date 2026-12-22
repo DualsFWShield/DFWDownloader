@@ -103,6 +103,208 @@
 
 const helper = {};
 
+/* normalize a series/media name into dot-separated filename style */
+helper.toDotName = str => {
+  return String(str || '')
+    .replace(/['’\s\\/:*?"<>|\0]+/g, '.')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^\.+|\.+$/g, '');
+};
+
+/* extract Series.Name.s{s}.e{e} (or Series.Name for standalone media) */
+helper.formatMediaEpisodeName = ({title = '', href = '', domInfo = null} = {}) => {
+  const cleanTitle = String(title || '').replace(/\s+/g, ' ').trim();
+  const h1 = String(domInfo?.h1 || '').replace(/\s+/g, ' ').trim();
+  const seasonText = String(domInfo?.seasonText || '').replace(/\s+/g, ' ').trim();
+  const episodeText = String(domInfo?.episodeText || '').replace(/\s+/g, ' ').trim();
+
+  let pathname = '';
+  if (href) {
+    try {
+      pathname = new URL(href).pathname || '';
+    }
+    catch (e) {
+      pathname = String(href);
+    }
+  }
+
+  let seasonNum = null;
+  let episodeNum = null;
+
+  const parseSingleInt = (text, re) => {
+    const m = String(text || '').match(re);
+    if (!m) {
+      return null;
+    }
+    const n = Number(m[1]);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  };
+
+  // 1. Explicit DOM dropdowns (highest confidence)
+  if (seasonText) {
+    seasonNum = parseSingleInt(seasonText, /(?:saison|season|temporada|staffel|s)\s*0*(\d{1,3})\b/i) ??
+      parseSingleInt(seasonText, /(\d{1,3})/);
+  }
+  if (episodeText) {
+    episodeNum = parseSingleInt(episodeText, /(?:[ée]pisode|episode|ep\.?|cap[ií]tulo|e)\s*0*(\d{1,4})\b/i) ??
+      parseSingleInt(episodeText, /(\d{1,4})/);
+  }
+
+  // 2. Combined patterns from title / h1 / URL (e.g. S02E10, s1.e1, 3x07)
+  const extractCombined = str => {
+    const s = String(str || '');
+    const se = s.match(/\bs\s*0*(\d{1,3})\s*[._\s-]*e(?:p(?:isode)?)?\s*0*(\d{1,4})\b/i) ||
+      s.match(/\b(\d{1,2})x0*(\d{1,4})\b/i);
+    if (se) {
+      return {s: Number(se[1]), e: Number(se[2])};
+    }
+    return null;
+  };
+
+  for (const src of [h1, cleanTitle, pathname]) {
+    if (seasonNum !== null && episodeNum !== null) {
+      break;
+    }
+    if (!src) {
+      continue;
+    }
+    const combo = extractCombined(src);
+    if (combo) {
+      if (seasonNum === null) {
+        seasonNum = combo.s;
+      }
+      if (episodeNum === null) {
+        episodeNum = combo.e;
+      }
+      continue;
+    }
+    if (seasonNum === null) {
+      const mS = src.match(/(?:^|[/\s._-])(?:saison|season|temporada|staffel)[\s._-]*0*(\d{1,3})(?:$|[/\s._-])/i) ||
+        src.match(/(?:^|\/)0*(\d{1,3})-saison(?:$|\/)/i) ||
+        src.match(/(?:^|\/)s0*(\d{1,3})(?:\/|$)/i);
+      if (mS) {
+        seasonNum = Number(mS[1]);
+      }
+    }
+    if (episodeNum === null) {
+      const mE = src.match(/(?:^|[/\s._-])(?:[ée]pisode|episode|ep\.?|cap[ií]tulo)[\s._-]*0*(\d{1,4})(?:$|[/\s._-]|\.html?)/i) ||
+        src.match(/(?:^|\/)0*(\d{1,4})-episode(?:\.html?|\/|$)/i) ||
+        src.match(/(?:^|\/)e0*(\d{1,4})(?:\.html?|\/|$)/i);
+      if (mE) {
+        episodeNum = Number(mE[1]);
+      }
+    }
+  }
+
+  if (episodeNum !== null && seasonNum === null) {
+    seasonNum = 1;
+  }
+
+  const cleanSeriesCandidate = raw => {
+    if (!raw) {
+      return '';
+    }
+    let t = String(raw).replace(/\s+/g, ' ').trim();
+    t = t.split(/\s*[|•—–]\s*/)[0].trim();
+    t = t.replace(/\s+sur\s+[a-z0-9.-]+$/i, '').trim();
+    t = t.replace(/\b(?:saison|season|temporada|staffel)\s*0*\d+.*$/i, '');
+    t = t.replace(/\bs\s*0*\d+\s*[._\s-]*e(?:p(?:isode)?)?\s*0*\d+.*$/i, '');
+    t = t.replace(/\b\d{1,2}x0*\d+.*$/i, '');
+    t = t.replace(/\b(?:[ée]pisode|episode|ep\.?)\s*0*\d+.*$/i, '');
+    t = t.replace(/\b(?:regarder|voir|streaming|film|s[ée]rie|vf|vostfr|vost|fhd|uhd|hd|4k|720p|1080p|gratuit|complet|en\s+ligne|watch|online|free|sub|dub|et)\b/gi, ' ');
+    t = t.replace(/\s+-\s*$/, '').replace(/\s+/g, ' ').trim();
+    if (/^(?:nouvel\s+onglet|new\s+tab|dfwdownloader|video|watch|streaming)$/i.test(t)) {
+      return '';
+    }
+    return t;
+  };
+
+  let seriesName = cleanSeriesCandidate(h1) || cleanSeriesCandidate(cleanTitle);
+
+  if (!seriesName && pathname) {
+    const parts = pathname.split('/').filter(Boolean);
+    for (const seg of parts) {
+      if (/^(?:serie|series|anime|film|films|movie|movies|saison|season|watch|show|action-s|drame-s|comedie-s|horreur-s|thriller-s|sf-s|fantastique-s|aventure-s)$/i.test(seg)) {
+        continue;
+      }
+      if (/^\d+-(?:saison|episode)(?:\.html?)?$/i.test(seg) || /^(?:saison|season|episode|ep)-\d+(?:\.html?)?$/i.test(seg) || /^[se]\d+(?:\.html?)?$/i.test(seg)) {
+        continue;
+      }
+      const cleaned = seg
+        .replace(/^\d+-/, '')
+        .replace(/\.html?$/i, '')
+        .replace(/[-_]+/g, ' ')
+        .trim();
+      if (cleaned.length >= 2) {
+        seriesName = cleaned.replace(/\b\w/g, c => c.toUpperCase());
+        break;
+      }
+    }
+  }
+
+  const dotSeries = helper.toDotName(seriesName);
+  if (!dotSeries) {
+    return episodeNum !== null ? `s${seasonNum}.e${episodeNum}` : 'Video';
+  }
+  if (episodeNum !== null) {
+    return `${dotSeries}.s${seasonNum}.e${episodeNum}`;
+  }
+  return dotSeries;
+};
+
+const episodeNameCache = new Map();
+
+helper.resolveEpisodeBaseName = async ({title = '', href = '', tabId = 0} = {}) => {
+  const cacheKey = `${tabId}|${href}|${title}`;
+  if (episodeNameCache.has(cacheKey)) {
+    return episodeNameCache.get(cacheKey);
+  }
+
+  let baseName = helper.formatMediaEpisodeName({title, href});
+  const hasEpisode = /\.s\d+\.e\d+$/i.test(baseName);
+  const needsDomLookup = tabId > 0 && (!hasEpisode || !baseName || baseName === 'Video') &&
+    typeof chrome !== 'undefined' && chrome.scripting?.executeScript;
+
+  if (needsDomLookup) {
+    try {
+      const res = await chrome.scripting.executeScript({
+        target: {tabId},
+        func: () => {
+          const h1 = document.querySelector('h1')?.textContent || '';
+          let seasonText = '';
+          let episodeText = '';
+          for (const sel of document.querySelectorAll('select')) {
+            const style = getComputedStyle(sel);
+            if (style.display === 'none' || style.visibility === 'hidden') {
+              continue;
+            }
+            const meta = `${sel.id || ''} ${sel.name || ''} ${sel.className || ''}`.toLowerCase();
+            const optText = sel.options?.[sel.selectedIndex]?.textContent || '';
+            if (!seasonText && (/season|saison|temporada|staffel/.test(meta) || /saison|season/i.test(optText))) {
+              seasonText = optText;
+            }
+            else if (!episodeText && (/episode|ep\b|cap/.test(meta) || /[ée]pisode|episode/i.test(optText))) {
+              episodeText = optText;
+            }
+          }
+          return {h1, seasonText, episodeText};
+        }
+      });
+      const domInfo = res?.[0]?.result || null;
+      if (domInfo) {
+        const refined = helper.formatMediaEpisodeName({title, href, domInfo});
+        if (refined && refined !== 'Video') {
+          baseName = refined;
+        }
+      }
+    }
+    catch (e) {}
+  }
+
+  episodeNameCache.set(cacheKey, baseName);
+  return baseName;
+};
+
 /* is this link downloadable or we need to parse it first */
 helper.downloadable = ({meta, entry}) => {
   return meta.ext !== 'txt' &&
@@ -128,8 +330,8 @@ helper.options = ({meta}) => {
   };
 
   // this way, the file can get played while download is in progress
-  if (meta.ext === 'm3u8' || meta.ext === 'mpd') {
-    const df = document.getElementById('default-format').value;
+  if (meta.unified || meta.ext === 'm3u8' || meta.ext === 'mpd') {
+    const df = document.getElementById('default-format')?.value || 'mkv';
     if (df === 'ts') {
       options.types[0].accept = {
         'video/MP2T': ['.ts']

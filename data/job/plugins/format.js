@@ -17,12 +17,23 @@
     Homepage: https://webextension.org/listing/hls-downloader.html
 */
 
+const syncUnifiedBadges = fmt => {
+  const label = 'V+A ' + String(fmt || 'mkv').toUpperCase();
+  for (const el of document.querySelectorAll('#hrefs .entry-unified [data-id="ext"]')) {
+    el.textContent = label;
+  }
+};
+
 chrome.storage.local.get({
   'default-format': 'mkv'
 }).then(prefs => {
   document.getElementById('default-format').value = prefs['default-format'];
+  syncUnifiedBadges(prefs['default-format']);
 });
 
-document.getElementById('default-format').onchange = e => chrome.storage.local.set({
-  'default-format': e.target.value
-});
+document.getElementById('default-format').onchange = e => {
+  chrome.storage.local.set({
+    'default-format': e.target.value
+  });
+  syncUnifiedBadges(e.target.value);
+};
