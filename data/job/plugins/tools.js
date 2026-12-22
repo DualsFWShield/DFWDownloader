@@ -26,10 +26,46 @@
      drivers (Download Selected and Start Queue Download) must never run at
      the same time, and neither may be re-entered while it is running (#199) */
   hrefs.addEventListener('change', () => {
-    const b = Boolean(hrefs.querySelector(':checked'));
+    const allChecked = [...hrefs.querySelectorAll(':checked')];
+    const unifyChecked = [...hrefs.querySelectorAll('.entry:not(.entry-unified) input[data-id=selected]:checked')]
+      .map(cb => cb.closest('label'))
+      .filter(row => row && row.dataset.blocked !== 'true' && row.entry?.url);
 
-    document.getElementById('download-all').disabled = !b;
+    document.getElementById('download-all').disabled = allChecked.length === 0;
+    const unifyBtn = document.getElementById('unify-selected');
+    if (unifyBtn) {
+      unifyBtn.disabled = unifyChecked.length !== 2;
+    }
   });
+
+  const unifyBtn = document.getElementById('unify-selected');
+  if (unifyBtn) {
+    unifyBtn.onclick = async () => {
+      const rows = [...hrefs.querySelectorAll('.entry:not(.entry-unified) input[data-id=selected]:checked')]
+        .map(cb => cb.closest('label'))
+        .filter(row => row && row.dataset.blocked !== 'true' && row.entry?.url);
+
+      if (rows.length !== 2) {
+        self.notify('Cochez exactement 2 flux (vidéo + audio) à unifier.', 2500);
+        return;
+      }
+      if (!self.StreamMuxer?.resolveManualPair || !self.createUnifiedEntry) {
+        return;
+      }
+
+      const pair = self.StreamMuxer.resolveManualPair(rows[0].entry, rows[1].entry);
+      await self.createUnifiedEntry(pair, {manual: true});
+
+      for (const row of rows) {
+        const cb = row.querySelector('input[data-id=selected]');
+        if (cb) {
+          cb.checked = false;
+        }
+      }
+      hrefs.dispatchEvent(new Event('change', {bubbles: true}));
+      self.notify('Entrée unifiée V+A créée en haut de la liste !', 3000);
+    };
+  }
 
   /* TO-DO: download with batch() function */
   document.getElementById('download-all').onclick = async () => {
@@ -212,13 +248,13 @@
     for (const e of hrefs.querySelectorAll('input[type=checkbox]')) {
       e.checked = true;
     }
-    hrefs.querySelector('input[type=checkbox]').dispatchEvent(new Event('change', {bubbles: true}));
+    hrefs.querySelector('input[type=checkbox]')?.dispatchEvent(new Event('change', {bubbles: true}));
   };
   document.getElementById('select-none').onclick = () => {
     for (const e of hrefs.querySelectorAll('input[type=checkbox]')) {
       e.checked = false;
     }
-    hrefs.querySelector('input[type=checkbox]').dispatchEvent(new Event('change', {bubbles: true}));
+    hrefs.querySelector('input[type=checkbox]')?.dispatchEvent(new Event('change', {bubbles: true}));
   };
   document.getElementById('remove-duplicates').onclick = () => {
     const entries = hrefs.querySelectorAll('.entry');

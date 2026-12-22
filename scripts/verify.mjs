@@ -1355,7 +1355,63 @@ console.log(`MCP schema, handlers & docs OK (${tools.length} tools)`);
   const buildCode = fs.readFileSync(path.join(rootDir, 'data/job/build.js'), 'utf8');
   const indexCode = fs.readFileSync(path.join(rootDir, 'data/job/index.js'), 'utf8');
   assert.ok(buildCode.includes('upsertUnifiedEntry') && buildCode.includes('entry-unified'), 'build.js must insert unified V+A entry');
+  assert.ok(buildCode.includes('self.createUnifiedEntry'), 'build.js must export self.createUnifiedEntry');
   assert.ok(indexCode.includes("unifiedKind === 'pair'"), 'index.js must handle unified pair downloads');
+
+  // Punctuation test for episode naming
+  assert.equal(
+    h.formatMediaEpisodeName({title: "L'Attaque des Titans (Saison 1) Episode 1"}),
+    'L.Attaque.des.Titans.s1.e1'
+  );
+
+  // Most recent pair selection & init segment rejection (matches user screenshot: 18420 vs 18658)
+  const recentPair = StreamMuxer.detectUnifiedPair([
+    {url: 'https://cdn.example/hls2/01/18420/index-v1.m3u8', timeStamp: 1000},
+    {url: 'https://cdn.example/hls2/01/18420/index-a1.m3u8', timeStamp: 1001},
+    {url: 'https://cdn.example/hls2/01/18420/init-v1.mp4', timeStamp: 1002, responseHeaders: [{name: 'Content-Length', value: '727'}]},
+    {url: 'https://cdn.example/hls2/01/18420/init-a1.mp4', timeStamp: 1003, responseHeaders: [{name: 'Content-Length', value: '635'}]},
+    {url: 'https://cdn.example/hls2/01/18658/index-v1.m3u8', timeStamp: 2000},
+    {url: 'https://cdn.example/hls2/01/18658/index-a1.m3u8', timeStamp: 2001},
+    {url: 'https://cdn.example/hls2/01/18658/init-v1.mp4', timeStamp: 2002, responseHeaders: [{name: 'Content-Length', value: '727'}]},
+    {url: 'https://cdn.example/hls2/01/18658/init-a1.mp4', timeStamp: 2003, responseHeaders: [{name: 'Content-Length', value: '635'}]}
+  ]);
+  assert.equal(recentPair?.kind, 'pair');
+  assert.equal(recentPair.videoEntry.url, 'https://cdn.example/hls2/01/18658/index-v1.m3u8', 'Must pick most recent 18658 video');
+  assert.equal(recentPair.audioEntry.url, 'https://cdn.example/hls2/01/18658/index-a1.m3u8', 'Must pick most recent 18658 audio');
+
+  // Recency by timeStamp even when newer pair appears earlier in the array
+  const tsOrdered = StreamMuxer.detectUnifiedPair([
+    {url: 'https://cdn.example/hls2/01/99999/index-v1.m3u8', timeStamp: 5000},
+    {url: 'https://cdn.example/hls2/01/99999/index-a1.m3u8', timeStamp: 5001},
+    {url: 'https://cdn.example/hls2/01/11111/index-v1.m3u8', timeStamp: 1000},
+    {url: 'https://cdn.example/hls2/01/11111/index-a1.m3u8', timeStamp: 1001}
+  ]);
+  assert.equal(tsOrdered.videoEntry.url, 'https://cdn.example/hls2/01/99999/index-v1.m3u8', 'Must prefer higher timeStamp pair');
+
+  // resolveManualPair ordering (even when audio is checked first)
+  const manualReversed = StreamMuxer.resolveManualPair(
+    {url: 'https://cdn.example/hls2/01/18658/index-a1.m3u8'},
+    {url: 'https://cdn.example/hls2/01/18658/index-v1.m3u8'}
+  );
+  assert.equal(manualReversed.videoEntry.url, 'https://cdn.example/hls2/01/18658/index-v1.m3u8');
+  assert.equal(manualReversed.audioEntry.url, 'https://cdn.example/hls2/01/18658/index-a1.m3u8');
+  const manualGeneric = StreamMuxer.resolveManualPair(
+    {url: 'https://cdn.example/custom1.m3u8'},
+    {url: 'https://cdn.example/custom2.m3u8'}
+  );
+  assert.equal(manualGeneric.videoEntry.url, 'https://cdn.example/custom1.m3u8');
+  assert.equal(manualGeneric.audioEntry.url, 'https://cdn.example/custom2.m3u8');
+
+  // Scroll layout & manual unify button checks
+  const jobCss = fs.readFileSync(path.join(rootDir, 'data/job/index.css'), 'utf8');
+  const seasonCss = fs.readFileSync(path.join(rootDir, 'data/job/season/season.css'), 'utf8');
+  const jobHtml = fs.readFileSync(path.join(rootDir, 'data/job/index.html'), 'utf8');
+  const toolsCode = fs.readFileSync(path.join(rootDir, 'data/job/plugins/tools.js'), 'utf8');
+  assert.ok(jobCss.includes('flex-direction: column') && /#hrefs-container\s*\{[^}]*min-height:\s*0/.test(jobCss) && /#hrefs-container\s*\{[^}]*overflow-y:\s*auto/.test(jobCss), 'index.css must use flex column + min-height: 0 + overflow-y: auto for scrolling');
+  assert.ok(/#season-panel\s*\{[^}]*min-height:\s*0/.test(seasonCss), 'season.css must set min-height: 0 on #season-panel');
+  assert.ok(jobHtml.includes('id="unify-selected"'), 'index.html must include #unify-selected button');
+  assert.ok(toolsCode.includes('unify-selected') && toolsCode.includes('resolveManualPair'), 'tools.js must wire manual 2-index unification');
+
   console.log('Unified V+A entry & naming tests OK');
 }
 

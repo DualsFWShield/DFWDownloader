@@ -179,7 +179,7 @@ helper.formatMediaEpisodeName = ({title = '', href = '', domInfo = null} = {}) =
       continue;
     }
     if (seasonNum === null) {
-      const mS = src.match(/(?:^|[/\s._-])(?:saison|season|temporada|staffel)[\s._-]*0*(\d{1,3})(?:$|[/\s._-])/i) ||
+      const mS = src.match(/(?:^|[^a-z0-9])(?:saison|season|temporada|staffel)[\s._-]*0*(\d{1,3})(?:$|[^a-z0-9])/i) ||
         src.match(/(?:^|\/)0*(\d{1,3})-saison(?:$|\/)/i) ||
         src.match(/(?:^|\/)s0*(\d{1,3})(?:\/|$)/i);
       if (mS) {
@@ -187,7 +187,7 @@ helper.formatMediaEpisodeName = ({title = '', href = '', domInfo = null} = {}) =
       }
     }
     if (episodeNum === null) {
-      const mE = src.match(/(?:^|[/\s._-])(?:[ée]pisode|episode|ep\.?|cap[ií]tulo)[\s._-]*0*(\d{1,4})(?:$|[/\s._-]|\.html?)/i) ||
+      const mE = src.match(/(?:^|[^a-z0-9])(?:[ée]pisode|episode|ep\.?|cap[ií]tulo)[\s._-]*0*(\d{1,4})(?:$|[^a-z0-9])/i) ||
         src.match(/(?:^|\/)0*(\d{1,4})-episode(?:\.html?|\/|$)/i) ||
         src.match(/(?:^|\/)e0*(\d{1,4})(?:\.html?|\/|$)/i);
       if (mE) {
@@ -207,10 +207,10 @@ helper.formatMediaEpisodeName = ({title = '', href = '', domInfo = null} = {}) =
     let t = String(raw).replace(/\s+/g, ' ').trim();
     t = t.split(/\s*[|•—–]\s*/)[0].trim();
     t = t.replace(/\s+sur\s+[a-z0-9.-]+$/i, '').trim();
-    t = t.replace(/\b(?:saison|season|temporada|staffel)\s*0*\d+.*$/i, '');
-    t = t.replace(/\bs\s*0*\d+\s*[._\s-]*e(?:p(?:isode)?)?\s*0*\d+.*$/i, '');
-    t = t.replace(/\b\d{1,2}x0*\d+.*$/i, '');
-    t = t.replace(/\b(?:[ée]pisode|episode|ep\.?)\s*0*\d+.*$/i, '');
+    t = t.replace(/[\s(\[{]*(?:saison|season|temporada|staffel)\s*0*\d+.*$/i, '');
+    t = t.replace(/[\s(\[{]*s\s*0*\d+\s*[._\s-]*e(?:p(?:isode)?)?\s*0*\d+.*$/i, '');
+    t = t.replace(/[\s(\[{]*\d{1,2}x0*\d+.*$/i, '');
+    t = t.replace(/[\s(\[{]*(?:[ée]pisode|episode|ep\.?)\s*0*\d+.*$/i, '');
     t = t.replace(/\b(?:regarder|voir|streaming|film|s[ée]rie|vf|vostfr|vost|fhd|uhd|hd|4k|720p|1080p|gratuit|complet|en\s+ligne|watch|online|free|sub|dub|et)\b/gi, ' ');
     t = t.replace(/\s+-\s*$/, '').replace(/\s+/g, ' ').trim();
     if (/^(?:nouvel\s+onglet|new\s+tab|dfwdownloader|video|watch|streaming)$/i.test(t)) {
@@ -287,12 +287,30 @@ helper.resolveEpisodeBaseName = async ({title = '', href = '', tabId = 0} = {}) 
               episodeText = optText;
             }
           }
-          return {h1, seasonText, episodeText};
+          if (!seasonText || !episodeText) {
+            for (const chip of document.querySelectorAll('.active, .selected, .current, [aria-current="page"], [aria-current="true"]')) {
+              const txt = (chip.textContent || '').replace(/\s+/g, ' ').trim();
+              if (!txt || txt.length > 32) {
+                continue;
+              }
+              if (!seasonText && /(?:saison|season)\s*\d+/i.test(txt)) {
+                seasonText = txt;
+              }
+              else if (!episodeText && /(?:[ée]pisode|episode|ep\.?)\s*\d+/i.test(txt)) {
+                episodeText = txt;
+              }
+            }
+          }
+          return {url: location.href, docTitle: document.title, h1, seasonText, episodeText};
         }
       });
       const domInfo = res?.[0]?.result || null;
       if (domInfo) {
-        const refined = helper.formatMediaEpisodeName({title, href, domInfo});
+        const refined = helper.formatMediaEpisodeName({
+          title: title || domInfo.docTitle || '',
+          href: href || domInfo.url || '',
+          domInfo
+        });
         if (refined && refined !== 'Video') {
           baseName = refined;
         }

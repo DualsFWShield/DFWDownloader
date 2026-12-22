@@ -53,17 +53,13 @@ body {
   font-family: var(--font-sans);
   background-color: var(--bg-canvas);
   color: var(--text-primary);
-  display: grid;
-  grid-template-rows: min-content 1fr min-content min-content;
+  display: flex;
+  flex-direction: column;
   margin: 0;
   height: 100vh;
   overflow: hidden;
   accent-color: var(--accent);
   -webkit-font-smoothing: antialiased;
-}
-
-body[data-mode="download"] {
-  grid-template-rows: min-content min-content 1fr min-content min-content;
 }
 
 body[data-mode="error"] {
@@ -235,6 +231,7 @@ a:hover {
 
 /* Global Progress (Media mode) */
 #progress {
+  flex: 0 0 auto;
   z-index: 30;
   display: grid;
   background: var(--bg-surface);
@@ -279,6 +276,7 @@ body:not([data-mode="download"]) #progress {
 
 /* App Header & Segmented Tabs */
 #app-header {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -386,20 +384,19 @@ body:not([data-mode="download"]) #progress {
 
 /* Forbidden banner */
 #forbidden-container {
+  flex: 0 0 auto;
+  display: none;
   background-color: var(--warn-soft);
   color: var(--warn);
   border-bottom: 1px solid rgba(251, 191, 36, 0.25);
   text-align: center;
   font-size: 12px;
   font-weight: 500;
-  height: 0;
-  visibility: collapse;
   overflow: hidden;
 }
 
 body.forbidden #forbidden-container {
-  height: auto;
-  visibility: visible;
+  display: block;
   padding: 8px 14px;
 }
 
@@ -552,13 +549,16 @@ kbd {
 
 /* Media Entries List */
 #hrefs-container {
-  overflow: auto;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
   padding: 12px 14px;
 }
 
 #hrefs {
   display: grid;
-  grid-template-columns: min-content minmax(70px, min-content) min-content min-content min-content 1fr repeat(4, min-content);
+  grid-template-columns: min-content minmax(70px, min-content) min-content min-content min-content minmax(120px, 1fr) repeat(4, min-content);
   gap: 6px 10px;
   align-items: center;
 }
@@ -609,6 +609,16 @@ kbd {
 .entry-unified span[data-id="href"] {
   border-color: rgba(56, 189, 248, 0.35) !important;
   color: var(--text-primary) !important;
+}
+
+@keyframes dfw-unified-flash {
+  0% { box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.75); }
+  100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+}
+
+.entry-unified-flash span[data-id="href"] {
+  border-color: rgba(52, 211, 153, 0.65) !important;
+  animation: dfw-unified-flash 1.1s ease-out 1;
 }
 
 #hrefs span[data-id="name"] {
@@ -672,6 +682,7 @@ kbd {
 
 /* Bottom Toolbar (#tools) */
 #tools {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -687,6 +698,18 @@ kbd {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+#unify-selected:not(:disabled) {
+  background: var(--ok-soft);
+  color: var(--ok);
+  border-color: rgba(52, 211, 153, 0.45);
+  font-weight: 600;
+}
+
+#unify-selected:not(:disabled):hover {
+  background: rgba(16, 185, 129, 0.24);
+  border-color: rgba(52, 211, 153, 0.7);
 }
 
 #download-all:not(:disabled),
@@ -716,6 +739,7 @@ body[data-mode="download"] #hrefs input[type="submit"] {
 
 /* Footer & Settings Popover */
 footer {
+  flex: 0 0 auto;
   display: grid;
   grid-template-columns: min-content repeat(3, minmax(0, auto));
   gap: 12px;

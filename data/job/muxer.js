@@ -108,52 +108,125 @@
   const SUBTITLE_SKIP_RE = /\.(?:vtt|webvtt|srt|ass|ssa)(?:[?#]|$)/i;
   const AD_HINT_RE = /(?:preview|thumb|sprite|trailer|sample|ad[_-])/i;
   const MANIFEST_URL_RE = /\.(?:m3u8|mpd)(?:[?#]|$)|[?&](?:format|type)=(?:m3u8|mpd|hls|dash)/i;
+  const INIT_SEGMENT_RE = /(?:^|[/._-])init(?:[-_.\da-z]*)?\.(?:mp4|m4s|m4a|cmfv|cmfa)(?:[?#]|$)/i;
+  const DIRECT_VIDEO_OR_AUDIO_RE = /\.(?:mp4|m4s|m4a|cmfv|cmfa)(?:[?#]|$)/i;
+
+  const isInitSegmentUrl = url => INIT_SEGMENT_RE.test(String(url || ''));
+
+  const getHeaderCt = entry => {
+    const headers = Array.isArray(entry?.responseHeaders) ? entry.responseHeaders : [];
+    const found = headers.find(h => h?.name && h.name.toLowerCase() === 'content-type');
+    return String(found?.value || '').toLowerCase();
+  };
+
+  const getContentLength = entry => {
+    const headers = Array.isArray(entry?.responseHeaders) ? entry.responseHeaders : [];
+    const cr = headers.find(h => h?.name && h.name.toLowerCase() === 'content-range')?.value || '';
+    if (cr.includes('/')) {
+      const n = Number(cr.split('/')[1]);
+      if (Number.isFinite(n) && n > 0) {
+        return n;
+      }
+    }
+    const cl = Number(headers.find(h => h?.name && h.name.toLowerCase() === 'content-length')?.value || 0);
+    return Number.isFinite(cl) && cl > 0 ? cl : 0;
+  };
+
+  const isTinyDirectMedia = entry => {
+    if (!DIRECT_VIDEO_OR_AUDIO_RE.test(String(entry?.url || ''))) {
+      return false;
+    }
+    const len = getContentLength(entry);
+    return len > 0 && len < 100 * 1024;
+  };
 
   const detectUnifiedPair = (entriesList = []) => {
-    const valid = entriesList.filter(e =>
-      e &&
-      typeof e.url === 'string' &&
-      /^https?:\/\//i.test(e.url) &&
-      !e.blocked?.value &&
-      !SUBTITLE_SKIP_RE.test(e.url) &&
-      !AD_HINT_RE.test(e.url)
-    );
+    const valid = entriesList
+      .map((entry, idx) => ({entry, idx}))
+      .filter(({entry}) =>
+        entry &&
+        typeof entry.url === 'string' &&
+        /^https?:\/\//i.test(entry.url) &&
+        !entry.blocked?.value &&
+        !SUBTITLE_SKIP_RE.test(entry.url) &&
+        !AD_HINT_RE.test(entry.url) &&
+        !isInitSegmentUrl(entry.url) &&
+        !isTinyDirectMedia(entry)
+      );
     if (!valid.length) {
       return null;
     }
 
+    // Keep the most recent occurrence per URL (highest timeStamp, then highest list index)
     const byUrl = new Map();
-    for (const e of valid) {
-      if (!byUrl.has(e.url)) {
-        byUrl.set(e.url, e);
+    for (const item of valid) {
+      const prev = byUrl.get(item.entry.url);
+      if (!prev) {
+        byUrl.set(item.entry.url, item);
+      }
+      else {
+        const prevTs = Number(prev.entry.timeStamp) || 0;
+        const curTs = Number(item.entry.timeStamp) || 0;
+        if (curTs > prevTs || (curTs === prevTs && item.idx >= prev.idx)) {
+          byUrl.set(item.entry.url, item);
+        }
       }
     }
     const allUrls = [...byUrl.keys()];
 
-    // Priority 1: Explicit video + audio pair (video-only candidates first, then non-master media)
+    // Priority 1: Explicit video + audio pairs — collect ALL valid pairs and pick the most recent
     const videoCandidates = [
-      ...valid.filter(e => isVideoOnlyUrl(e.url)),
-      ...valid.filter(e =>
-        !isVideoOnlyUrl(e.url) &&
-        !isAudioOnlyUrl(e.url) &&
-        !/(?:master|manifest)[^/]*\.m3u8/i.test(e.url) &&
-        (MANIFEST_URL_RE.test(e.url) || /\.(?:mp4|mkv|webm|mov|m4v)(?:[?#]|$)/i.test(e.url))
+      ...valid.filter(it => isVideoOnlyUrl(it.entry.url)),
+      ...valid.filter(it =>
+        !isVideoOnlyUrl(it.entry.url) &&
+        !isAudioOnlyUrl(it.entry.url) &&
+        !/(?:master|manifest)[^/]*\.m3u8/i.test(it.entry.url) &&
+        (MANIFEST_URL_RE.test(it.entry.url) || /\.(?:mp4|mkv|webm|mov|m4v)(?:[?#]|$)/i.test(it.entry.url))
       )
     ];
 
-    for (const vEntry of videoCandidates) {
-      const audioUrl = findPairedAudioUrl(vEntry.url, allUrls);
-      if (audioUrl && byUrl.has(audioUrl)) {
-        return {
-          kind: 'pair',
-          videoEntry: vEntry,
-          audioEntry: byUrl.get(audioUrl)
-        };
+    const seenPairs = new Set();
+    const pairs = [];
+    for (const vItem of videoCandidates) {
+      const audioUrl = findPairedAudioUrl(vItem.entry.url, allUrls);
+      if (!audioUrl || !byUrl.has(audioUrl)) {
+        continue;
       }
+      const pairKey = `${vItem.entry.url}|${audioUrl}`;
+      if (seenPairs.has(pairKey)) {
+        continue;
+      }
+      seenPairs.add(pairKey);
+      const aItem = byUrl.get(audioUrl);
+      const vBest = byUrl.get(vItem.entry.url) || vItem;
+      pairs.push({
+        videoEntry: vBest.entry,
+        audioEntry: aItem.entry,
+        isManifestPair: MANIFEST_URL_RE.test(vBest.entry.url),
+        recencyTs: Math.max(Number(vBest.entry.timeStamp) || 0, Number(aItem.entry.timeStamp) || 0),
+        recencyIdx: Math.max(vBest.idx, aItem.idx)
+      });
     }
 
-    // Priority 2: Master / playlist / DASH manifest (auto V+A via mediaGroups.AUDIO)
-    const manifests = valid.filter(e => MANIFEST_URL_RE.test(e.url) && !isAudioOnlyUrl(e.url));
+    if (pairs.length) {
+      pairs.sort((a, b) => {
+        if (a.isManifestPair !== b.isManifestPair) {
+          return a.isManifestPair ? -1 : 1;
+        }
+        if (a.recencyTs > 0 && b.recencyTs > 0 && a.recencyTs !== b.recencyTs) {
+          return b.recencyTs - a.recencyTs;
+        }
+        return b.recencyIdx - a.recencyIdx;
+      });
+      return {
+        kind: 'pair',
+        videoEntry: pairs[0].videoEntry,
+        audioEntry: pairs[0].audioEntry
+      };
+    }
+
+    // Priority 2: Master / playlist / DASH manifest (most recent within same manifest rank)
+    const manifests = valid.filter(it => MANIFEST_URL_RE.test(it.entry.url) && !isAudioOnlyUrl(it.entry.url));
     if (manifests.length) {
       const rankManifest = url => {
         if (/(?:master|manifest)[^/]*\.m3u8/i.test(url)) {
@@ -167,14 +240,45 @@
         }
         return 40;
       };
-      manifests.sort((a, b) => rankManifest(b.url) - rankManifest(a.url));
+      manifests.sort((a, b) => {
+        const diff = rankManifest(b.entry.url) - rankManifest(a.entry.url);
+        if (diff !== 0) {
+          return diff;
+        }
+        const aTs = Number(a.entry.timeStamp) || 0;
+        const bTs = Number(b.entry.timeStamp) || 0;
+        if (aTs > 0 && bTs > 0 && aTs !== bTs) {
+          return bTs - aTs;
+        }
+        return b.idx - a.idx;
+      });
       return {
         kind: 'manifest',
-        manifestEntry: manifests[0]
+        manifestEntry: manifests[0].entry
       };
     }
 
     return null;
+  };
+
+  const resolveManualPair = (entryA, entryB) => {
+    const aAudio = isAudioOnlyUrl(entryA?.url) || getHeaderCt(entryA).startsWith('audio/');
+    const bAudio = isAudioOnlyUrl(entryB?.url) || getHeaderCt(entryB).startsWith('audio/');
+    const aVideo = isVideoOnlyUrl(entryA?.url) || getHeaderCt(entryA).startsWith('video/');
+    const bVideo = isVideoOnlyUrl(entryB?.url) || getHeaderCt(entryB).startsWith('video/');
+
+    if ((aAudio && !bAudio) || (bVideo && !aVideo)) {
+      return {
+        kind: 'pair',
+        videoEntry: entryB,
+        audioEntry: entryA
+      };
+    }
+    return {
+      kind: 'pair',
+      videoEntry: entryA,
+      audioEntry: entryB
+    };
   };
 
   /* ------------------------------------------------------------------ */
@@ -1123,6 +1227,7 @@
     isVideoOnlyUrl,
     findPairedAudioUrl,
     detectUnifiedPair,
+    resolveManualPair,
     mpeg2Crc32,
     findTsSyncOffset,
     parseTsInfo,

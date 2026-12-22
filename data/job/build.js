@@ -11,24 +11,27 @@ const shortUrlName = rawUrl => {
   }
 };
 
-const upsertUnifiedEntry = async incomingEntries => {
-  if (!self.StreamMuxer?.detectUnifiedPair) {
+const shortPathHint = rawUrl => {
+  try {
+    const u = new URL(rawUrl);
+    const parts = u.pathname.split('/').filter(Boolean);
+    if (parts.length >= 2) {
+      return `…/${parts[parts.length - 2]}`;
+    }
+    return u.hostname;
+  }
+  catch (e) {
+    return '';
+  }
+};
+
+const renderUnifiedEntry = async (detected, {manual = false} = {}) => {
+  if (!detected) {
     return;
   }
   const hrefs = document.getElementById('hrefs');
   const t = document.getElementById('entry');
   if (!hrefs || !t) {
-    return;
-  }
-
-  const existing = [...hrefs.querySelectorAll('.entry:not(.entry-unified)')]
-    .filter(el => el.dataset.blocked !== 'true' && el.entry?.url)
-    .map(el => el.entry);
-  const incoming = [...(incomingEntries?.values?.() || [])]
-    .filter(e => !(e instanceof File) && e?.url && !e.blocked?.value);
-
-  const detected = self.StreamMuxer.detectUnifiedPair([...existing, ...incoming]);
-  if (!detected) {
     return;
   }
 
@@ -54,12 +57,16 @@ const upsertUnifiedEntry = async incomingEntries => {
   const renameBtn = clone.querySelector('input[data-id=rename]');
 
   div.classList.add('entry-unified');
+  if (manual) {
+    div.classList.add('entry-unified-flash');
+  }
   div.dataset.unified = 'true';
+  div.dataset.manual = manual ? 'true' : 'false';
   div.dataset.blocked = 'false';
 
   en.textContent = en.title = baseName;
-  exn.textContent = 'Vidéo + Audio';
-  exn.title = 'Flux vidéo et audio unifiés';
+  exn.textContent = manual ? 'V+A Manuel' : 'Vidéo + Audio';
+  exn.title = manual ? 'Paire vidéo + audio sélectionnée manuellement' : 'Flux vidéo et audio unifiés automatiquement (les plus récents)';
   ex.textContent = `V+A ${df}`;
   sz.textContent = 'V+A';
   if (renameBtn) {
@@ -75,7 +82,8 @@ const upsertUnifiedEntry = async incomingEntries => {
 
   if (detected.kind === 'pair') {
     const {videoEntry, audioEntry} = detected;
-    hr.textContent = `${shortUrlName(videoEntry.url)} + ${shortUrlName(audioEntry.url)}`;
+    const hint = shortPathHint(videoEntry.url);
+    hr.textContent = `${shortUrlName(videoEntry.url)} + ${shortUrlName(audioEntry.url)}${hint ? ` · ${hint}` : ''}`;
     hr.title = `Vidéo : ${videoEntry.url}\nAudio : ${audioEntry.url}`;
     div.entry = {
       url: videoEntry.url,
@@ -93,7 +101,8 @@ const upsertUnifiedEntry = async incomingEntries => {
   }
   else {
     const {manifestEntry} = detected;
-    hr.textContent = `${shortUrlName(manifestEntry.url)} (auto V+A)`;
+    const hint = shortPathHint(manifestEntry.url);
+    hr.textContent = `${shortUrlName(manifestEntry.url)} (auto V+A)${hint ? ` · ${hint}` : ''}`;
     hr.title = `Manifeste : ${manifestEntry.url}`;
     div.entry = {
       url: manifestEntry.url,
@@ -114,6 +123,34 @@ const upsertUnifiedEntry = async incomingEntries => {
   if (c) {
     c.scrollTop = 0;
   }
+};
+
+self.createUnifiedEntry = renderUnifiedEntry;
+
+const upsertUnifiedEntry = async incomingEntries => {
+  if (!self.StreamMuxer?.detectUnifiedPair) {
+    return;
+  }
+  const hrefs = document.getElementById('hrefs');
+  if (!hrefs) {
+    return;
+  }
+  if (hrefs.querySelector('.entry-unified[data-manual="true"]')) {
+    return;
+  }
+
+  const existing = [...hrefs.querySelectorAll('.entry:not(.entry-unified)')]
+    .filter(el => el.dataset.blocked !== 'true' && el.entry?.url)
+    .map(el => el.entry);
+  const incoming = [...(incomingEntries?.values?.() || [])]
+    .filter(e => !(e instanceof File) && e?.url && !e.blocked?.value);
+
+  const detected = self.StreamMuxer.detectUnifiedPair([...existing, ...incoming]);
+  if (!detected) {
+    return;
+  }
+
+  await renderUnifiedEntry(detected, {manual: false});
 };
 
 const response = ({url, responseHeaders = []}) => {
@@ -376,8 +413,6 @@ const addEntries = async entries => {
     }
 
     document.getElementById('hrefs').appendChild(div);
-    const c = document.getElementById('hrefs-container');
-    c.scrollTop = c.scrollHeight;
 
     document.title = `Adding ${counter} of ${entries.size} items...`;
     if (counter % 10 === 0) {
