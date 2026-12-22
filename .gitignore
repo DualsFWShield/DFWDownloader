@@ -1,4 +1,8 @@
-/Image collée 2026-12-21 231817.png
-/Image collée 2026-12-21 231907.png
-/Image collée 2026-12-21 231931.png
-/Image collée 2026-12-21 231951.png
+dist/
+node_modules/
+*.zip
+*.xpi
+*.crx
+*.pem
+.DS_Store
+Thumbs.db

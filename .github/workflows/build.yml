@@ -1,0 +1,77 @@
+name: Build Extensions (Chrome & Firefox)
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build & Verify (Chrome + Firefox)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify extension sources and tests
+        run: node scripts/verify.mjs
+
+      - name: Build Chrome & Firefox extensions and packages
+        env:
+          CHROME_EXTENSION_KEY: ${{ secrets.CHROME_EXTENSION_KEY }}
+        run: node scripts/build.mjs --verify
+
+      - name: Upload Chrome packages (.zip + .crx)
+        uses: actions/upload-artifact@v4
+        with:
+          name: chrome-packages
+          path: |
+            dist/*-chrome.zip
+            dist/*-chrome.crx
+          if-no-files-found: error
+
+      - name: Upload Firefox packages (.zip + .xpi)
+        uses: actions/upload-artifact@v4
+        with:
+          name: firefox-packages
+          path: |
+            dist/*-firefox.zip
+            dist/*-firefox.xpi
+          if-no-files-found: error
+
+      - name: Upload Chrome unpacked extension
+        uses: actions/upload-artifact@v4
+        with:
+          name: chrome-unpacked
+          path: dist/chrome/
+          if-no-files-found: error
+
+      - name: Upload Firefox unpacked extension
+        uses: actions/upload-artifact@v4
+        with:
+          name: firefox-unpacked
+          path: dist/firefox/
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.zip dist/*.crx dist/*.xpi --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.crx dist/*.xpi --title "$GITHUB_REF_NAME" --generate-notes
+          fi
