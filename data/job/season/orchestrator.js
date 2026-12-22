@@ -1,6 +1,6 @@
 /**
     Season Pilot - Multi-season orchestration, stream scoring & profile persistence
-    License: MPL-2.0
+    License: MIT
 */
 
 /* global network, extract, MyGet, events */

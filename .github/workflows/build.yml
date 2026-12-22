@@ -65,13 +65,20 @@ jobs:
           path: dist/firefox/
           if-no-files-found: error
 
-      - name: Publish GitHub Release on version tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/*.zip dist/*.crx dist/*.xpi --clobber
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="$GITHUB_REF_NAME"
           else
-            gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.crx dist/*.xpi --title "$GITHUB_REF_NAME" --generate-notes
+            VERSION="$(node -p "require('./manifest.json').version")"
+            TAG="v${VERSION}"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.zip dist/*.crx dist/*.xpi --clobber
+            gh release edit "$TAG" --latest
+          else
+            gh release create "$TAG" dist/*.zip dist/*.crx dist/*.xpi --target "$GITHUB_SHA" --title "DFWDownloader ${TAG}" --generate-notes --latest
           fi

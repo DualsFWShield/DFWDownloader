@@ -2,7 +2,7 @@
     Season Pilot - Page-injected detection & DOM automation agent
     Idempotent: safe to inject repeatedly into top frame and cross-origin iframes.
     Never clicks, solves, or bypasses CAPTCHA/anti-bot elements.
-    License: MPL-2.0
+    License: MIT
 */
 
 (() => {

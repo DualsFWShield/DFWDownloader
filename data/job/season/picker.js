@@ -1,7 +1,7 @@
 /**
     Season Pilot - Cross-frame interactive Element Picker (Shadow DOM)
     Trusted Types safe: no innerHTML usage.
-    License: MPL-2.0
+    License: MIT
 */
 
 (() => {

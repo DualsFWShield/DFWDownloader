@@ -1,6 +1,6 @@
 # DFWDownloader
 
-Extension Manifest V3 pour Chrome et Firefox basée sur **Live Stream Downloader** (MPL-2.0), enrichie d'un mode **Téléchargement Saison / Auto** (multi-saisons, détection automatique et Element Picker cross-frame).
+Extension Manifest V3 pour Chrome et Firefox basée sur **Live Stream Downloader** (MIT, fichiers upstream conservant leurs notices MPL-2.0), enrichie d'un mode **Téléchargement Saison / Auto** (multi-saisons, détection automatique et Element Picker cross-frame).
 
 ## Fonctionnalités
 - Détection et téléchargement multi-thread HLS (`.m3u8`), DASH (`.mpd`) et médias directs.
@@ -44,8 +44,8 @@ Sorties générées dans `dist/` :
 
 ## GitHub Actions & Releases
 - Chaque `push` / `pull_request` sur `main` ou `master` (ou déclenchement manuel `workflow_dispatch`) exécute `verify.mjs` puis `build.mjs --verify` et publie les artifacts `chrome-packages`, `firefox-packages`, `chrome-unpacked` et `firefox-unpacked`.
-- Chaque tag `v*` (ex. `v0.6.2`) crée/met à jour automatiquement une GitHub Release avec les `.zip`, `.crx` et `.xpi`.
+- Chaque `push` sur `main`/`master`, tag `v*` ou déclenchement manuel publie automatiquement (ou met à jour si la version n'a pas changé) la GitHub Release `v<version>` avec les `.zip`, `.crx` et `.xpi` (ignoré sur les `pull_request`).
 - Secret optionnel `CHROME_EXTENSION_KEY` (clé privée RSA-2048 au format PEM ou base64 du PEM) : permet de conserver un ID d'extension fixe pour le `.crx`. Sans ce secret, une clé éphémère est générée à chaque build.
 
 ## Licence
-Distribué sous licence [Mozilla Public License 2.0](LICENSE).
+Distribué sous licence [MIT License](LICENSE). Les fichiers d'origine issus de `live-stream-downloader` conservent leurs mentions MPL-2.0 d'attribution.

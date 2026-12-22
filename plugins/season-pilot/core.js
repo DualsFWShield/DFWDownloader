@@ -1,6 +1,6 @@
 /**
     Season Pilot - Background monitor & popup guard for Live Stream Downloader
-    License: MPL-2.0
+    License: MIT
 */
 
 /* global network, open */

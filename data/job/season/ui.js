@@ -1,6 +1,6 @@
 /**
     Season Pilot - UI controller for the Season / Auto tab
-    License: MPL-2.0
+    License: MIT
 */
 
 /* global args, tabId, SeasonOrchestrator, SeasonUtils */
