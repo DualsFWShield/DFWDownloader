@@ -103,14 +103,27 @@
       return -1;
     }
 
-    // HLS Manifest
+    // HLS Manifest (rank master > combined v+a > video-only > generic > audio-only)
     if (HLS_RE.test(url) || ct.includes('mpegurl')) {
       let score = 100;
-      if (/(?:master|playlist|index)[^/]*\.m3u8/i.test(url)) {
-        score += 15;
+      if (/(?:master|manifest)[^/]*\.m3u8/i.test(url)) {
+        score = 125;
+      }
+      else if (/(?:^|[/._-])v\d+.*a\d+/i.test(url)) {
+        score = 115;
+      }
+      else if (/(?:^|[/._-])a\d+(?:[/._-]|$)|index-a\d+|\/audio[-_/]/i.test(url)) {
+        // Audio-only playlist: keep in capturedStreams for pairing, never beat video/master
+        score = 50;
+      }
+      else if (/(?:^|[/._-])v\d+(?:[/._-]|$)|index-v\d+|\/video[-_/]/i.test(url)) {
+        score = 108;
+      }
+      else if (/playlist[^/]*\.m3u8/i.test(url)) {
+        score = 112;
       }
       if (/(?:preview|thumb|sprite|trailer|sample|ad[_-])/i.test(url)) {
-        score -= 35;
+        score -= 45;
       }
       return score;
     }
@@ -519,7 +532,7 @@
       return res[0]?.result || null;
     }
 
-    async readLiveStateWithRetry(tabId, selectors, {retries = 6, delayMs = 600, signal = null} = {}) {
+    async readLiveStateWithRetry(tabId, selectors, {retries = 8, delayMs = 700, signal = null} = {}) {
       for (let attempt = 1; attempt <= retries; attempt += 1) {
         if (signal?.aborted) {
           throw signal.reason || Error('ABORTED');
@@ -706,7 +719,61 @@
       }
     }
 
-    async waitForManualAction(tabId, reason, {allowAutoStreamResume = true, signal} = {}) {
+    async waitForCaptchaAutoClear(tabId, {maxWaitMs = 15000, signal = null} = {}) {
+      const start = Date.now();
+      let clearStreak = 0;
+
+      while (Date.now() - start < maxWaitMs) {
+        if (signal?.aborted) {
+          throw signal.reason || Error('ABORTED');
+        }
+        const hasStream = this.capturedStreams.some(s => s.score >= 60 && !this.downloadedUrls.has(s.url));
+        if (hasStream) {
+          return 'stream-ready';
+        }
+        const captcha = await this.detectCaptchaAllFrames(tabId);
+        if (!captcha.detected) {
+          clearStreak += 1;
+          if (clearStreak >= 2) {
+            // Give the newly unlocked embed iframe / Play button time to mount
+            await sleep(1400, signal);
+            return 'cleared';
+          }
+        }
+        else {
+          clearStreak = 0;
+          const remaining = Math.max(1, Math.ceil((maxWaitMs - (Date.now() - start)) / 1000));
+          this.emit('status', {text: `Vérification Cloudflare en cours… attente auto (${remaining}s)`});
+        }
+        await sleep(700, signal);
+      }
+      return 'still-present';
+    }
+
+    async waitForPlayerOrCaptcha(tabId, selectors, {maxWaitMs = 6000, signal = null} = {}) {
+      const start = Date.now();
+      while (Date.now() - start < maxWaitMs) {
+        if (signal?.aborted) {
+          throw signal.reason || Error('ABORTED');
+        }
+        if (this.capturedStreams.some(s => s.score >= 60 && !this.downloadedUrls.has(s.url))) {
+          return 'stream-ready';
+        }
+        const captcha = await this.detectCaptchaAllFrames(tabId);
+        if (captcha.detected) {
+          return 'captcha';
+        }
+        const live = await this.readLiveState(tabId, selectors);
+        if (live?.hasVideo || live?.hasPlayerIframe) {
+          await sleep(600, signal);
+          return 'player';
+        }
+        await sleep(500, signal);
+      }
+      return 'timeout';
+    }
+
+    async waitForManualAction(tabId, reason, {allowAutoStreamResume = true, watchCaptchaClear = false, signal} = {}) {
       this.emit('manual-required', {reason, tabId});
       try {
         const tab = await chrome.tabs.get(tabId);
@@ -717,6 +784,9 @@
 
       return new Promise(resolve => {
         let settled = false;
+        let clearStreak = 0;
+        let pollingCaptcha = false;
+
         const finish = action => {
           if (settled) {
             return;
@@ -745,8 +815,29 @@
         if (allowAutoStreamResume) {
           this.streamWaiterNotify = checkStream;
         }
-        const pollId = setInterval(() => {
+        const pollId = setInterval(async () => {
           checkStream();
+          if (settled || !watchCaptchaClear || pollingCaptcha) {
+            return;
+          }
+          pollingCaptcha = true;
+          try {
+            const cap = await this.detectCaptchaAllFrames(tabId);
+            if (!cap.detected) {
+              clearStreak += 1;
+              if (clearStreak >= 2) {
+                await new Promise(r => setTimeout(r, 1200));
+                finish('captcha-cleared');
+              }
+            }
+            else {
+              clearStreak = 0;
+            }
+          }
+          catch (e) {}
+          finally {
+            pollingCaptcha = false;
+          }
         }, 700);
       });
     }
@@ -973,8 +1064,9 @@
         skipExisting = true,
         closePopups = true,
         mirrorFallback = true,
-        playRetries = 3,
-        streamTimeoutSec = 20,
+        cloudflareWaitSec = 15,
+        playRetries = 4,
+        streamTimeoutSec = 30,
         delayBetweenEpisodesSec = 2,
         selectors = {}
       } = config;
@@ -1191,6 +1283,7 @@
                     epSignal,
                     selectors,
                     mirrorFallback,
+                    cloudflareWaitSec,
                     playRetries,
                     streamTimeoutSec,
                     closePopups,
@@ -1207,6 +1300,7 @@
                   epSignal,
                   selectors,
                   mirrorFallback,
+                  cloudflareWaitSec,
                   playRetries,
                   streamTimeoutSec,
                   closePopups,
@@ -1371,6 +1465,7 @@
         epSignal,
         selectors,
         mirrorFallback,
+        cloudflareWaitSec,
         playRetries,
         streamTimeoutSec,
         closePopups,
@@ -1391,6 +1486,7 @@
         epSignal,
         selectors,
         mirrorFallback,
+        cloudflareWaitSec,
         playRetries,
         streamTimeoutSec,
         closePopups
@@ -1450,8 +1546,26 @@
       let result = null;
       try {
         if (isManifestStream(stream)) {
-          result = await self.seasonParse(stream.url, fileHandle, undefined, undefined, (segments, file, codec) => {
-            return self.seasonDownload(segments, file, codec, autoOptions);
+          const capturedUrls = this.capturedStreams.map(s => s.url).filter(Boolean);
+          const siblingAudioUrl = self.StreamMuxer?.findPairedAudioUrl?.(stream.url, capturedUrls) || null;
+          result = await self.seasonParse(stream.url, fileHandle, undefined, undefined, async (segments, file, codec, muxInfo) => {
+            let effectiveMux = muxInfo || null;
+            if (!effectiveMux?.audioSegments?.length && siblingAudioUrl && typeof m3u8Parser !== 'undefined') {
+              try {
+                const ar = await fetch(siblingAudioUrl);
+                if (ar.ok) {
+                  const ap = new m3u8Parser.Parser();
+                  ap.push(await ar.text());
+                  ap.end();
+                  const aSegs = (ap.manifest?.segments || []).map(s => ({...s, base: siblingAudioUrl}));
+                  if (aSegs.length) {
+                    effectiveMux = {audioSegments: aSegs, audioMeta: {uri: siblingAudioUrl}};
+                  }
+                }
+              }
+              catch (e) {}
+            }
+            return self.seasonDownload(segments, file, codec, autoOptions, effectiveMux);
           });
         }
         else {
@@ -1459,12 +1573,13 @@
         }
         this.downloadedUrls.add(stream.url);
         globalStats.completed += 1;
+        const tag = result?.muxed ? ' [V+A]' : '';
         this.emit('episode-update', {
           id: epId,
           name: fullName,
           status: 'done',
           percent: 100,
-          detail: result?.bytes ? `Terminé (${formatBytes(result.bytes)})` : 'Terminé'
+          detail: result?.bytes ? `Terminé${tag} (${formatBytes(result.bytes)})` : `Terminé${tag}`
         });
       }
       finally {
@@ -1478,11 +1593,55 @@
       }
     }
 
-    async captureStreamWithRetries({tabId, epId, baseFilename, epSignal, selectors, mirrorFallback, playRetries, streamTimeoutSec, closePopups}) {
+    async captureStreamWithRetries({tabId, epId, baseFilename, epSignal, selectors, mirrorFallback, cloudflareWaitSec = 15, playRetries = 4, streamTimeoutSec = 30, closePopups}) {
       const state = await this.readLiveState(tabId, selectors);
       const mirrors = state?.mirrors || [];
       const maxMirrors = (mirrorFallback && mirrors.length > 0) ? Math.min(mirrors.length, 4) : (mirrors.length > 0 ? 1 : 1);
       const preferredMirrorText = selectors.mirror?.preferredText || '';
+
+      const handleCaptchaPassively = async reason => {
+        this.emit('episode-update', {
+          id: epId,
+          name: baseFilename,
+          status: 'detecting',
+          detail: `Anti-bot détecté — attente auto (${cloudflareWaitSec}s)...`
+        });
+        const autoRes = await this.waitForCaptchaAutoClear(tabId, {
+          maxWaitMs: Math.max(5, Number(cloudflareWaitSec) || 15) * 1000,
+          signal: epSignal
+        });
+        if (autoRes === 'stream-ready') {
+          return 'stream-ready';
+        }
+        if (autoRes === 'cleared') {
+          this.emit('episode-update', {
+            id: epId,
+            name: baseFilename,
+            status: 'detecting',
+            detail: 'Vérification validée — recherche du bouton Play...'
+          });
+          return 'cleared';
+        }
+        // Only pause for manual intervention if challenge is still visible after auto-wait
+        this.emit('episode-update', {
+          id: epId,
+          name: baseFilename,
+          status: 'manual',
+          detail: reason
+        });
+        const manualAction = await this.waitForManualAction(tabId, reason, {
+          allowAutoStreamResume: true,
+          watchCaptchaClear: true,
+          signal: epSignal
+        });
+        if (manualAction === 'stop') {
+          throw Error('SEASON_STOPPED');
+        }
+        if (manualAction === 'skip') {
+          throw Error('EPISODE_SKIPPED');
+        }
+        return manualAction;
+      };
 
       for (let mIdx = 0; mIdx < maxMirrors; mIdx += 1) {
         if (epSignal.aborted) {
@@ -1511,26 +1670,14 @@
             preferredText: mIdx === 0 ? preferredMirrorText : '',
             fallbackIndex: mIdx === 0 && preferredMirrorText ? null : mIdx
           }, {allFrames: false});
-          await sleep(2500, epSignal);
+          await this.waitForPlayerOrCaptcha(tabId, selectors, {maxWaitMs: 6500, signal: epSignal});
         }
 
-        // Check CAPTCHA across all frames — NEVER attempt to bypass
+        // Passive Cloudflare / anti-bot check — NEVER clicks or bypasses
         const captcha = await this.detectCaptchaAllFrames(tabId);
         if (captcha.detected) {
-          this.emit('episode-update', {
-            id: epId,
-            name: baseFilename,
-            status: 'manual',
-            detail: captcha.reason
-          });
-          const action = await this.waitForManualAction(tabId, captcha.reason, {allowAutoStreamResume: true, signal: epSignal});
-          if (action === 'stop') {
-            throw Error('SEASON_STOPPED');
-          }
-          if (action === 'skip') {
-            throw Error('EPISODE_SKIPPED');
-          }
-          if (action === 'stream-ready') {
+          const outcome = await handleCaptchaPassively(captcha.reason);
+          if (outcome === 'stream-ready') {
             const best = await this.waitForBestStream(tabId, {timeoutMs: 3000, settleMs: 1200, signal: epSignal});
             if (best) {
               return best;
@@ -1538,8 +1685,9 @@
           }
         }
 
-        // Play trigger retries
-        const perTryTimeoutMs = Math.max(4000, Math.round((streamTimeoutSec * 1000) / Math.max(1, playRetries)));
+        // Play trigger retries (plus grace waits while embed iframe finishes mounting)
+        const perTryTimeoutMs = Math.max(4500, Math.round((streamTimeoutSec * 1000) / Math.max(1, playRetries)));
+        let mountWaits = 0;
         for (let attempt = 1; attempt <= playRetries; attempt += 1) {
           if (epSignal.aborted) {
             throw epSignal.reason || Error('EPISODE_SKIPPED');
@@ -1548,28 +1696,39 @@
           if (closePopups) {
             this.armPopupGuard(tabId, 2500);
           }
-          await this.runInTab(tabId, 'triggerPlay', {
+          const playRes = await this.runInTab(tabId, 'triggerPlay', {
             playDescriptor: selectors.play,
             allowCenterFallback: attempt >= 2
           }, {allFrames: true});
+          const clickedAny = playRes.some(r => r.result?.clicked);
 
-          // Check again in case clicking Play revealed a CAPTCHA or started a stream
+          // Check again in case clicking Play revealed a Cloudflare challenge
           await sleep(500, epSignal);
           const capAfter = await this.detectCaptchaAllFrames(tabId);
           if (capAfter.detected) {
+            const outcome = await handleCaptchaPassively(capAfter.reason);
+            if (outcome === 'stream-ready') {
+              const best = await this.waitForBestStream(tabId, {timeoutMs: 3000, settleMs: 1200, signal: epSignal});
+              if (best) {
+                return best;
+              }
+            }
+            // Retry Play right after Cloudflare cleared without consuming an attempt
+            attempt = Math.max(0, attempt - 1);
+            continue;
+          }
+
+          if (!clickedAny && mountWaits < 2 && !this.capturedStreams.some(s => s.score >= 60 && !this.downloadedUrls.has(s.url))) {
+            mountWaits += 1;
             this.emit('episode-update', {
               id: epId,
               name: baseFilename,
-              status: 'manual',
-              detail: capAfter.reason
+              status: 'detecting',
+              detail: 'Attente du chargement du lecteur...'
             });
-            const action = await this.waitForManualAction(tabId, capAfter.reason, {allowAutoStreamResume: true, signal: epSignal});
-            if (action === 'stop') {
-              throw Error('SEASON_STOPPED');
-            }
-            if (action === 'skip') {
-              throw Error('EPISODE_SKIPPED');
-            }
+            await sleep(1500, epSignal);
+            attempt -= 1;
+            continue;
           }
 
           this.emit('episode-update', {
@@ -1600,7 +1759,7 @@
       const manual = await this.waitForManualAction(
         tabId,
         `Aucun flux détecté pour "${baseFilename}". Lancez la lecture dans l’onglet ou cliquez sur Passer.`,
-        {allowAutoStreamResume: true, signal: epSignal}
+        {allowAutoStreamResume: true, watchCaptchaClear: true, signal: epSignal}
       );
       if (manual === 'stop') {
         throw Error('SEASON_STOPPED');

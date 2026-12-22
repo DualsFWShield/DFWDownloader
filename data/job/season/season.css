@@ -51,7 +51,137 @@ body[data-view="season"]::after {
   font-size: 13px;
 }
 
-/* Top source bar */
+/* Hero top action card (zero-scroll launch) */
+.sp-hero {
+  background: #141923;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: var(--radius-lg);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sp-hero-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sp-btn-hero {
+  padding: 9px 16px !important;
+  font-size: 13px !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.01em;
+}
+
+.sp-hero-meta {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.intro-cta {
+  margin-bottom: 14px;
+}
+
+.intro-cta button {
+  padding: 8px 14px;
+  font-size: 12px;
+}
+
+#sp-hostname {
+  font-family: var(--font-mono);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  padding: 3px 8px;
+  border-radius: var(--radius-md);
+  font-size: 11px;
+}
+
+.sp-quick-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) 98px 108px;
+  gap: 8px;
+  align-items: end;
+}
+
+.sp-collapsible {
+  padding: 0;
+  gap: 0;
+}
+
+.sp-collapsible-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.sp-collapsible-summary::-webkit-details-marker {
+  display: none;
+}
+
+.sp-collapsible-summary::before {
+  content: '▸';
+  color: var(--text-muted);
+  font-size: 11px;
+  margin-right: 4px;
+  transition: transform 120ms ease;
+}
+
+.sp-collapsible[open] > .sp-collapsible-summary::before {
+  transform: rotate(90deg);
+}
+
+.sp-collapsible-summary > span:first-child {
+  margin-right: auto;
+}
+
+.sp-collapsible-summary:hover {
+  color: var(--text-primary);
+}
+
+.sp-collapsible-body {
+  padding: 0 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 10px;
+}
+
+.sp-controls-toolbar {
+  display: flex;
+  gap: 6px;
+}
+
+.sp-summary-code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ok);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Top source bar (legacy hook) */
 .sp-header {
   display: flex;
   align-items: center;

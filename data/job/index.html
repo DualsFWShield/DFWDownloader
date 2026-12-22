@@ -58,7 +58,10 @@
         </svg>
       </div>
       <h2>Aucun média détecté sur cet onglet</h2>
-      <p class="intro-subtitle">Lancez la lecture sur la page source, passez en mode <strong>Saisons / Auto</strong>, ou ajoutez une source :</p>
+      <p class="intro-subtitle">Lancez la lecture sur la page source, ou utilisez le mode automatique multi-saisons :</p>
+      <div class="intro-cta">
+        <button type="button" id="intro-open-season" class="sp-btn-primary">Ouvrir le mode Saisons / Auto →</button>
+      </div>
       <ul class="intro-tips">
         <li>Glisser-déposer des liens HTML</li>
         <li>Glisser-déposer du texte sélectionné</li>
@@ -92,125 +95,17 @@
     </div>
 
     <div id="season-main">
-      <div class="sp-header">
-        <div class="sp-site">
-          <span class="sp-site-label">Source</span>
-          <span id="sp-hostname">-</span>
-          <span id="sp-captcha-badge" class="sp-pill sp-pill-warn" hidden>Anti-bot détecté</span>
-        </div>
-        <div class="sp-header-actions">
-          <button type="button" id="sp-autodetect">Auto-détecter</button>
-          <button type="button" id="sp-reset-profile" title="Supprimer les sélecteurs enregistrés pour ce site">Réinitialiser</button>
-        </div>
-      </div>
-
-      <div id="season-manual-banner" class="sp-manual-banner" role="alert" hidden>
-        <div class="sp-manual-text">
-          <strong>Action requise :</strong>
-          <span id="sp-manual-reason"></span>
-        </div>
-        <div class="sp-manual-actions">
-          <button type="button" id="sp-focus-tab">Aller à l'onglet</button>
-          <button type="button" id="sp-manual-resume" class="sp-btn-primary">Reprendre</button>
-          <button type="button" id="sp-manual-skip">Passer l'épisode</button>
-        </div>
-      </div>
-
-      <section class="sp-card">
-        <div class="sp-card-title">Contrôles de la page — Auto &amp; Element Picker</div>
-        <div id="sp-controls-grid" class="sp-controls-grid"></div>
-      </section>
-
-      <section class="sp-card">
-        <div class="sp-card-title">Saisons &amp; épisodes à télécharger</div>
-        <div class="sp-season-toolbar">
-          <div id="sp-season-list" class="sp-season-list"></div>
-          <div class="sp-season-quick">
-            <button type="button" id="sp-season-current">Actuelle</button>
-            <button type="button" id="sp-season-all">Toutes</button>
-            <button type="button" id="sp-season-none">Aucune</button>
-          </div>
-        </div>
-
-        <div class="sp-form-grid">
-          <label class="sp-field">
-            <span>Titre de la série</span>
-            <input type="text" id="sp-series-title" placeholder="Ex: L'Attaque des Titans">
-          </label>
-          <label class="sp-field">
-            <span>Modèle de nom de fichier</span>
-            <input type="text" id="sp-filename-template" value="{series.dot}.s{s}.e{e}" title="Variables : {series.dot}, {series}, {s}, {e}, {S}, {E}, {season}, {episode}, {title} — Ex : Dexter.Resurection.s2.e10.mkv">
-          </label>
-          <label class="sp-field">
-            <span>Épisode de départ</span>
-            <input type="number" id="sp-start-ep" min="1" value="1">
-          </label>
-          <label class="sp-field">
-            <span>Épisode de fin (0 = fin)</span>
-            <input type="number" id="sp-end-ep" min="0" value="0">
-          </label>
-          <label class="sp-field">
-            <span>Qualité vidéo</span>
-            <select id="sp-quality">
-              <option value="highest">Meilleure qualité</option>
-              <option value="lowest">Plus basse qualité</option>
-            </select>
-          </label>
-          <div class="sp-field sp-preview-wrap">
-            <span>Aperçu du fichier</span>
-            <code id="sp-filename-preview">-</code>
-          </div>
-        </div>
-
-        <div class="sp-checks">
-          <label title="Crée un sous-dossier par saison (Chrome / Edge uniquement)">
-            <input type="checkbox" id="sp-subfolders" checked>
-            <span>Sous-dossier par saison</span>
-          </label>
-          <label title="Passe automatiquement les épisodes déjà présents et non vides dans le dossier">
-            <input type="checkbox" id="sp-skip-existing" checked>
-            <span>Ignorer les fichiers déjà téléchargés</span>
-          </label>
-        </div>
-
-        <details class="sp-advanced">
-          <summary>Options avancées</summary>
-          <div class="sp-form-grid sp-advanced-grid">
-            <label class="sp-check-inline">
-              <input type="checkbox" id="sp-close-popups" checked>
-              <span>Fermer les pop-ups pub au clic Play</span>
-            </label>
-            <label class="sp-check-inline">
-              <input type="checkbox" id="sp-mirror-fallback" checked>
-              <span>Fallback lecteur en cas d'échec</span>
-            </label>
-            <label class="sp-field">
-              <span>Timeout détection flux (s)</span>
-              <input type="number" id="sp-timeout-sec" min="5" max="120" value="20">
-            </label>
-            <label class="sp-field">
-              <span>Tentatives Play par lecteur</span>
-              <input type="number" id="sp-play-retries" min="1" max="8" value="3">
-            </label>
-            <label class="sp-field">
-              <span>Délai entre épisodes (s)</span>
-              <input type="number" id="sp-delay-sec" min="0" max="60" value="2">
-            </label>
-            <label class="sp-field">
-              <span>Max épisodes (0 = illimité)</span>
-              <input type="number" id="sp-max-eps" min="0" value="0">
-            </label>
-          </div>
-        </details>
-      </section>
-
-      <section class="sp-card sp-runner">
-        <div class="sp-runner-actions">
-          <button type="button" id="sp-start" class="sp-btn-primary">Choisir dossier &amp; Démarrer</button>
+      <section class="sp-hero">
+        <div class="sp-hero-row">
+          <button type="button" id="sp-start" class="sp-btn-primary sp-btn-hero">▶ Télécharger automatiquement</button>
           <button type="button" id="sp-pause" hidden>Pause</button>
           <button type="button" id="sp-skip" hidden>Passer</button>
           <button type="button" id="sp-stop" class="sp-btn-danger" hidden>Arrêter</button>
-          <span id="sp-status-text" class="sp-status-text">Prêt.</span>
+          <div class="sp-hero-meta">
+            <span id="sp-hostname" title="Site détecté">-</span>
+            <span id="sp-captcha-badge" class="sp-pill sp-pill-warn" hidden>Cloudflare</span>
+            <span id="sp-status-text" class="sp-status-text">Prêt.</span>
+          </div>
         </div>
         <div class="sp-progress-group">
           <div class="sp-progress-label">
@@ -225,6 +120,121 @@
           <progress id="sp-ep-progress" value="0" max="100"></progress>
         </div>
       </section>
+
+      <div id="season-manual-banner" class="sp-manual-banner" role="alert" hidden>
+        <div class="sp-manual-text">
+          <strong>Action requise :</strong>
+          <span id="sp-manual-reason"></span>
+        </div>
+        <div class="sp-manual-actions">
+          <button type="button" id="sp-focus-tab">Aller à l'onglet</button>
+          <button type="button" id="sp-manual-resume" class="sp-btn-primary">Reprendre</button>
+          <button type="button" id="sp-manual-skip">Passer l'épisode</button>
+        </div>
+      </div>
+
+      <section class="sp-card sp-quick-card">
+        <div class="sp-season-toolbar">
+          <div id="sp-season-list" class="sp-season-list"></div>
+          <div class="sp-season-quick">
+            <button type="button" id="sp-season-current">Actuelle</button>
+            <button type="button" id="sp-season-all">Toutes</button>
+            <button type="button" id="sp-season-none">Aucune</button>
+          </div>
+        </div>
+
+        <div class="sp-quick-row">
+          <label class="sp-field sp-field-grow">
+            <span>Série</span>
+            <input type="text" id="sp-series-title" placeholder="Ex: Dexter Resurection">
+          </label>
+          <label class="sp-field sp-field-num">
+            <span>Début ép.</span>
+            <input type="number" id="sp-start-ep" min="1" value="1">
+          </label>
+          <label class="sp-field sp-field-num">
+            <span>Fin (0 = fin)</span>
+            <input type="number" id="sp-end-ep" min="0" value="0">
+          </label>
+        </div>
+
+        <div class="sp-checks">
+          <label title="Crée un sous-dossier par saison (Chrome / Edge uniquement)">
+            <input type="checkbox" id="sp-subfolders" checked>
+            <span>Sous-dossier par saison</span>
+          </label>
+          <label title="Passe automatiquement les épisodes déjà présents et non vides dans le dossier">
+            <input type="checkbox" id="sp-skip-existing" checked>
+            <span>Ignorer déjà téléchargés</span>
+          </label>
+        </div>
+      </section>
+
+      <details id="sp-controls-details" class="sp-card sp-collapsible">
+        <summary class="sp-collapsible-summary">
+          <span>Contrôles détectés (Element Picker)</span>
+          <span id="sp-controls-summary" class="sp-pill sp-pill-miss">Auto</span>
+        </summary>
+        <div class="sp-collapsible-body">
+          <div class="sp-controls-toolbar">
+            <button type="button" id="sp-autodetect">Auto-détecter</button>
+            <button type="button" id="sp-reset-profile" title="Supprimer les sélecteurs enregistrés pour ce site">Réinitialiser</button>
+          </div>
+          <div id="sp-controls-grid" class="sp-controls-grid"></div>
+        </div>
+      </details>
+
+      <details id="sp-advanced-details" class="sp-card sp-collapsible">
+        <summary class="sp-collapsible-summary">
+          <span>Nommage, qualité &amp; options avancées</span>
+          <code id="sp-filename-preview" class="sp-summary-code">-</code>
+        </summary>
+        <div class="sp-collapsible-body">
+          <div class="sp-form-grid">
+            <label class="sp-field">
+              <span>Modèle de nom de fichier</span>
+              <input type="text" id="sp-filename-template" value="{series.dot}.s{s}.e{e}" title="Variables : {series.dot}, {series}, {s}, {e}, {S}, {E}, {season}, {episode}, {title} — Ex : Dexter.Resurection.s2.e10.mkv">
+            </label>
+            <label class="sp-field">
+              <span>Qualité vidéo</span>
+              <select id="sp-quality">
+                <option value="highest">Meilleure qualité</option>
+                <option value="lowest">Plus basse qualité</option>
+              </select>
+            </label>
+            <label class="sp-field" title="Durée d'attente passive si une vérification Cloudflare apparaît avant de demander une intervention manuelle">
+              <span>Attente auto Cloudflare (s)</span>
+              <input type="number" id="sp-cloudflare-wait-sec" min="5" max="90" value="15">
+            </label>
+            <label class="sp-field">
+              <span>Timeout détection flux (s)</span>
+              <input type="number" id="sp-timeout-sec" min="5" max="120" value="30">
+            </label>
+            <label class="sp-field">
+              <span>Tentatives Play par lecteur</span>
+              <input type="number" id="sp-play-retries" min="1" max="8" value="4">
+            </label>
+            <label class="sp-field">
+              <span>Délai entre épisodes (s)</span>
+              <input type="number" id="sp-delay-sec" min="0" max="60" value="2">
+            </label>
+            <label class="sp-field">
+              <span>Max épisodes (0 = illimité)</span>
+              <input type="number" id="sp-max-eps" min="0" value="0">
+            </label>
+          </div>
+          <div class="sp-checks">
+            <label class="sp-check-inline">
+              <input type="checkbox" id="sp-close-popups" checked>
+              <span>Fermer les pop-ups pub au clic Play</span>
+            </label>
+            <label class="sp-check-inline">
+              <input type="checkbox" id="sp-mirror-fallback" checked>
+              <span>Fallback lecteur en cas d'échec</span>
+            </label>
+          </div>
+        </div>
+      </details>
 
       <section class="sp-card">
         <div class="sp-card-title sp-log-header">
@@ -326,6 +336,7 @@
   <script type="text/javascript" src="file-picker-polyfill.js"></script>
   <script type="text/javascript" src="helper.js"></script>
   <script type="text/javascript" src="extract.js"></script>
+  <script type="text/javascript" src="muxer.js"></script>
   <script type="text/javascript" src="parse.js"></script>
   <script type="text/javascript" src="build.js"></script>
   <script type="text/javascript" src="index.js"></script>

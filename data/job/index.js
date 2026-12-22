@@ -115,8 +115,39 @@ const error = e => {
   document.body.dataset.mode = 'error';
 };
 
-const download = async (segments, file, codec = '', autoOptions = null) => {
+const download = async (segments, file, codec = '', autoOptions = null, muxInfo = null) => {
   const isAuto = Boolean(autoOptions?.auto);
+  if (muxInfo?.audioSegments?.length && self.StreamMuxer?.downloadMuxed) {
+    if (!isAuto) {
+      document.body.dataset.mode = 'download';
+      progress.value = 0;
+    }
+    try {
+      const result = await self.StreamMuxer.downloadMuxed(segments, muxInfo.audioSegments, file, {
+        signal: autoOptions?.signal || null,
+        onProgress: p => {
+          if (!isAuto) {
+            document.title = `${p.percent.toFixed(1)}% [V+A] [${p.current}/${p.totalSegments}] (${MyGet.size(p.fetched)})`;
+            progress.value = p.current;
+            progress.max = p.totalSegments;
+          }
+          autoOptions?.onProgress?.(p);
+        }
+      });
+      if (!isAuto) {
+        document.title = 'Done [V+A]. Media is ready!';
+        document.body.dataset.mode = 'done';
+      }
+      return result;
+    }
+    catch (e) {
+      if (isAuto) {
+        throw e;
+      }
+      error(e);
+      return;
+    }
+  }
   if (!isAuto) {
     document.body.dataset.mode = 'download';
     progress.value = 0;
@@ -665,9 +696,27 @@ const run = async (div, picked, button) => {
       else {
         document.title = 'Parsing M3U8 manifest ...' + queueLabel;
         document.body.dataset.mode = 'parse';
-        await parse(div.entry.url, file, undefined, undefined, (segments, file, codec) => {
+        const allUrls = [...document.querySelectorAll('#hrefs .entry')].map(el => el.entry?.url).filter(Boolean);
+        const siblingAudioUrl = self.StreamMuxer?.findPairedAudioUrl?.(div.entry.url, allUrls) || null;
+        await parse(div.entry.url, file, undefined, undefined, async (segments, targetFile, codec, muxInfo) => {
+          let effectiveMux = muxInfo || null;
+          if (!effectiveMux?.audioSegments?.length && siblingAudioUrl) {
+            try {
+              const audioRes = await fetch(siblingAudioUrl);
+              if (audioRes.ok) {
+                const p = new m3u8Parser.Parser();
+                p.push(await audioRes.text());
+                p.end();
+                const aSegs = (p.manifest?.segments || []).map(s => ({...s, base: siblingAudioUrl}));
+                if (aSegs.length) {
+                  effectiveMux = {audioSegments: aSegs, audioMeta: {uri: siblingAudioUrl}};
+                }
+              }
+            }
+            catch (e) {}
+          }
           document.title = 'Downloading ' + segments[0].base + queueLabel;
-          return download(segments, file, codec);
+          return download(segments, targetFile, codec, null, effectiveMux);
         });
       }
     }

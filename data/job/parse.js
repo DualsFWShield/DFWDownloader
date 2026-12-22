@@ -98,6 +98,71 @@ const parse = async (manifest, file, href, codec, next) => {
     }
   }
 
+  const resolvePairedAudioTrack = (manifestObj, selectedPlaylist) => {
+    if (!selectedPlaylist || selectedPlaylist.group) {
+      return null;
+    }
+    const audioGroups = manifestObj?.mediaGroups?.AUDIO;
+    if (!audioGroups || typeof audioGroups !== 'object') {
+      return null;
+    }
+    const groupId = selectedPlaylist.attributes?.AUDIO;
+    const candidateGroups = groupId && audioGroups[groupId] ?
+      [audioGroups[groupId]] :
+      Object.values(audioGroups);
+
+    const tracks = [];
+    for (const grp of candidateGroups) {
+      if (!grp || typeof grp !== 'object') {
+        continue;
+      }
+      for (const [label, obj] of Object.entries(grp)) {
+        if (!obj || typeof obj !== 'object') {
+          continue;
+        }
+        const entry = obj.playlists?.[0] || obj;
+        if (entry.uri || entry.resolvedUri || (entry.segments && entry.segments.length)) {
+          tracks.push({
+            ...entry,
+            label,
+            isDefault: Boolean(obj.default || entry.default),
+            autoselect: Boolean(obj.autoselect || entry.autoselect),
+            language: String(obj.language || label || '').toLowerCase()
+          });
+        }
+      }
+    }
+    if (!tracks.length) {
+      return null;
+    }
+    // Prefer default -> French -> autoselect -> first available
+    return tracks.find(t => t.isDefault) ||
+      tracks.find(t => t.language.startsWith('fr')) ||
+      tracks.find(t => t.autoselect) ||
+      tracks[0];
+  };
+
+  const fetchMediaSegments = async (trackOrUrl, baseHref) => {
+    if (trackOrUrl && typeof trackOrUrl === 'object' && Array.isArray(trackOrUrl.segments) && trackOrUrl.segments.length) {
+      return trackOrUrl.segments.map(s => ({...s, base: baseHref}));
+    }
+    const rawUri = typeof trackOrUrl === 'string' ? trackOrUrl : (trackOrUrl.resolvedUri || trackOrUrl.uri);
+    if (!rawUri) {
+      return [];
+    }
+    const targetUrl = new URL(rawUri, baseHref || undefined).href;
+    const r = await fetch(targetUrl);
+    if (!r.ok) {
+      throw Error('FAILED_TO_FETCH_AUDIO_' + r.status);
+    }
+    const text = await r.text();
+    const p = new m3u8Parser.Parser();
+    p.push(text);
+    p.end();
+    const segs = p.manifest?.segments || [];
+    return segs.map(s => ({...s, base: targetUrl}));
+  };
+
   if (playlists.length) {
     const {quality} = await chrome.storage.local.get({
       quality: 'selector'
@@ -148,11 +213,13 @@ const parse = async (manifest, file, href, codec, next) => {
       };
 
       for (const playlist of playlists) {
+        const pairedAudio = resolvePairedAudioTrack(parser.manifest, playlist);
+        const audioTag = pairedAudio ? ` + Audio [${pairedAudio.language || pairedAudio.label || 'auto'}]` : '';
         if (playlist.attributes && playlist.attributes.RESOLUTION) {
           msgs.push(
             'Video [' +
             playlist.attributes.RESOLUTION.width + ' × ' +
-            playlist.attributes.RESOLUTION.height + ']   ' +
+            playlist.attributes.RESOLUTION.height + ']' + audioTag + '   ' +
             trim(playlist.resolvedUri || playlist.uri)
           );
         }
@@ -189,14 +256,42 @@ const parse = async (manifest, file, href, codec, next) => {
 
     const playlist = playlists[Number(n)];
     if (playlist) {
+      const pairedAudio = resolvePairedAudioTrack(parser.manifest, playlist);
+      let audioSegments = null;
+      if (pairedAudio) {
+        try {
+          const resolvedAudio = await fetchMediaSegments(pairedAudio, href);
+          if (resolvedAudio.length) {
+            audioSegments = resolvedAudio;
+          }
+        }
+        catch (e) {
+          console.warn('Unable to resolve paired audio track', e);
+        }
+      }
+
       if (playlist.segments && playlist.segments.length) {
         parser.manifest.segments = playlist.segments;
+        if (audioSegments?.length) {
+          return next(
+            playlist.segments.map(s => ({...s, base: href})),
+            file,
+            playlist.attributes?.CODECS || codec,
+            {audioSegments, audioMeta: pairedAudio}
+          );
+        }
       }
       else {
         try {
-          const codec = playlist.attributes?.CODECS;
+          const nextCodec = playlist.attributes?.CODECS;
           const o = new URL(playlist.resolvedUri || playlist.uri, href || undefined);
-          return parse(o.href, file, undefined, codec, next);
+          if (audioSegments?.length) {
+            const videoSegments = await fetchMediaSegments(o.href, href);
+            if (videoSegments.length) {
+              return next(videoSegments, file, nextCodec, {audioSegments, audioMeta: pairedAudio});
+            }
+          }
+          return parse(o.href, file, undefined, nextCodec, next);
         }
         catch (e) {
           return parse(playlist.resolvedUri || playlist.uri, file, href, undefined, next);

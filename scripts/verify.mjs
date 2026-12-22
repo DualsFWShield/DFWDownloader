@@ -96,6 +96,9 @@ for (const m of html.matchAll(/<link\b[^>]*href\s*=\s*["']([^"']+)["']/gi)) {
 }
 const inlineEventMatch = html.match(/\son[a-z]+\s*=/i);
 assert.equal(inlineEventMatch, null, `Inline event handler found in index.html: ${inlineEventMatch?.[0]}`);
+const startIdx = html.indexOf('id="sp-start"');
+const controlsIdx = html.indexOf('id="sp-controls-grid"');
+assert.ok(startIdx > -1 && controlsIdx > -1 && startIdx < controlsIdx, '#sp-start must appear above #sp-controls-grid');
 console.log('HTML & CSP OK');
 
 // 4. Unit tests for SeasonUtils (orchestrator.js)
@@ -488,7 +491,187 @@ const ep2State = domWindow.__dfwSeasonAgent.readState({
 });
 assert.equal(ep2State.nextHref, '/serie/8003/1-saison/3-episode.html', 'Must pick Épisode suivant, never Épisode précédent');
 
+assert.ok(orchestratorCode.includes('waitForCaptchaAutoClear'), 'orchestrator.js must define waitForCaptchaAutoClear');
+assert.ok(orchestratorCode.includes('waitForPlayerOrCaptcha'), 'orchestrator.js must define waitForPlayerOrCaptcha');
 console.log('Season Pilot logic tests OK');
+
+// 5.5 Binary Muxer tests (MPEG-TS + MPEG-TS, MPEG-TS + ADTS AAC, fMP4 merge, sibling URL pairing, scoring)
+const muxerCode = fs.readFileSync(path.join(rootDir, 'data/job/muxer.js'), 'utf8');
+const muxCtx = {
+  self: {},
+  URL,
+  Headers,
+  DataView,
+  Uint8Array,
+  Uint32Array,
+  Set,
+  Map,
+  Math,
+  Number,
+  String,
+  Array,
+  Object,
+  Error,
+  Promise,
+  Buffer,
+  console,
+  setTimeout,
+  clearTimeout
+};
+vm.createContext(muxCtx);
+vm.runInContext(muxerCode, muxCtx);
+const {StreamMuxer} = muxCtx.self;
+assert.ok(StreamMuxer, 'StreamMuxer must be exported');
+
+// Scoring priority: master > combined v+a > video-only > audio-only
+const scMaster = SeasonUtils.scoreStreamCandidate({url: 'https://cdn.example/s1/master.m3u8', responseHeaders: []});
+const scCombo = SeasonUtils.scoreStreamCandidate({url: 'https://cdn.example/s1/index-v1-a1.m3u8', responseHeaders: []});
+const scVideo = SeasonUtils.scoreStreamCandidate({url: 'https://cdn.example/s1/index-v1.m3u8', responseHeaders: []});
+const scAudio = SeasonUtils.scoreStreamCandidate({url: 'https://cdn.example/s1/index-a1.m3u8', responseHeaders: []});
+assert.ok(scMaster > scCombo, `Expected master (${scMaster}) > combo (${scCombo})`);
+assert.ok(scCombo > scVideo, `Expected combo (${scCombo}) > video-only (${scVideo})`);
+assert.ok(scVideo > scAudio, `Expected video-only (${scVideo}) > audio-only (${scAudio})`);
+
+// Sibling URL pairing
+assert.equal(
+  StreamMuxer.findPairedAudioUrl(
+    'https://cdn.example/hls/index-v1.m3u8?tok=1',
+    ['https://cdn.example/hls/index-v1.m3u8?tok=1', 'https://cdn.example/hls/index-a1.m3u8?tok=1']
+  ),
+  'https://cdn.example/hls/index-a1.m3u8?tok=1'
+);
+
+// Helper to build a valid single-track MPEG-TS buffer (PAT + PMT + PES on PID 0x0100)
+const makeSampleTs = (streamType, streamId, ptsVal) => {
+  const pkt = (pid, pusi, payload, cc) => {
+    const out = new Uint8Array(188);
+    out.fill(0xff);
+    out[0] = 0x47;
+    out[1] = (pusi ? 0x40 : 0x00) | ((pid >> 8) & 0x1f);
+    out[2] = pid & 0xff;
+    out[3] = 0x10 | (cc & 0x0f);
+    out.set(payload.subarray(0, Math.min(184, payload.length)), 4);
+    return out;
+  };
+  const patBody = new Uint8Array([0x00, 0xb0, 0x0d, 0x00, 0x01, 0xc1, 0x00, 0x00, 0x00, 0x01, 0xf0, 0x00]);
+  const patCrc = StreamMuxer.mpeg2Crc32(patBody);
+  const patPay = new Uint8Array(1 + patBody.length + 4);
+  patPay[0] = 0x00;
+  patPay.set(patBody, 1);
+  new DataView(patPay.buffer).setUint32(1 + patBody.length, patCrc, false);
+
+  const pmtBody = new Uint8Array([
+    0x02, 0xb0, 0x12, 0x00, 0x01, 0xc1, 0x00, 0x00,
+    0xe1, 0x00, 0xf0, 0x00,
+    streamType, 0xe1, 0x00, 0xf0, 0x00
+  ]);
+  const pmtCrc = StreamMuxer.mpeg2Crc32(pmtBody);
+  const pmtPay = new Uint8Array(1 + pmtBody.length + 4);
+  pmtPay[0] = 0x00;
+  pmtPay.set(pmtBody, 1);
+  new DataView(pmtPay.buffer).setUint32(1 + pmtBody.length, pmtCrc, false);
+
+  const pes = new Uint8Array(40);
+  pes[0] = 0x00; pes[1] = 0x00; pes[2] = 0x01; pes[3] = streamId;
+  pes[6] = 0x80; pes[7] = 0x80; pes[8] = 0x05;
+  pes[9] = 0x21 | (((ptsVal >>> 30) & 0x07) << 1);
+  pes[10] = (ptsVal >>> 22) & 0xff;
+  pes[11] = (((ptsVal >>> 15) & 0x7f) << 1) | 0x01;
+  pes[12] = (ptsVal >>> 7) & 0xff;
+  pes[13] = ((ptsVal & 0x7f) << 1) | 0x01;
+  pes.fill(0xab, 14);
+
+  const merged = new Uint8Array(188 * 3);
+  merged.set(pkt(0x0000, true, patPay, 0), 0);
+  merged.set(pkt(0x1000, true, pmtPay, 0), 188);
+  merged.set(pkt(0x0100, true, pes, 0), 376);
+  return merged;
+};
+
+// TS + TS (both originally PID 0x0100 -> must remap audio to 0x0101)
+const vTs = makeSampleTs(0x1b, 0xe0, 90000);
+const aTs = makeSampleTs(0x0f, 0xc0, 90000);
+const tsMuxer = new StreamMuxer.MpegTsMuxer();
+const muxedTs = tsMuxer.muxChunk(vTs, [aTs]);
+assert.equal(muxedTs.length % 188, 0, 'Muxed TS length must be a multiple of 188');
+for (let i = 0; i < muxedTs.length; i += 188) {
+  assert.equal(muxedTs[i], 0x47, `Missing TS sync byte at offset ${i}`);
+}
+const outInfo = StreamMuxer.parseTsInfo(muxedTs);
+assert.ok(outInfo, 'Muxed TS PAT/PMT must parse cleanly');
+assert.ok(outInfo.streams.some(s => s.streamType === 0x1b && s.pid === 0x0100), 'Muxed PMT must declare H.264 video on PID 0x0100');
+assert.ok(outInfo.streams.some(s => s.streamType === 0x0f && s.pid === 0x0101), 'Muxed PMT must declare AAC audio on PID 0x0101');
+// Verify PAT & PMT MPEG-2 CRC-32 == 0 when computed over section including CRC
+const patSecLen = ((muxedTs[6] & 0x0f) << 8) | muxedTs[7];
+assert.equal(StreamMuxer.mpeg2Crc32(muxedTs, 5, 5 + 3 + patSecLen), 0, 'Output PAT CRC-32 invalid');
+const pmtSecLen = ((muxedTs[188 + 6] & 0x0f) << 8) | muxedTs[188 + 7];
+assert.equal(StreamMuxer.mpeg2Crc32(muxedTs, 188 + 5, 188 + 5 + 3 + pmtSecLen), 0, 'Output PMT CRC-32 invalid');
+// Verify continuity counters & presence of both PIDs
+const seenCc = new Map();
+const pidCounts = new Map();
+for (let i = 0; i < muxedTs.length; i += 188) {
+  const pid = ((muxedTs[i + 1] & 0x1f) << 8) | muxedTs[i + 2];
+  const cc = muxedTs[i + 3] & 0x0f;
+  pidCounts.set(pid, (pidCounts.get(pid) || 0) + 1);
+  if (seenCc.has(pid)) {
+    assert.equal(cc, (seenCc.get(pid) + 1) & 0x0f, `Continuity counter discontinuity on PID ${pid}`);
+  }
+  seenCc.set(pid, cc);
+}
+assert.ok((pidCounts.get(0x0100) || 0) > 0 && (pidCounts.get(0x0101) || 0) > 0, 'Both video & audio PIDs must be present');
+
+// TS + Raw ADTS AAC (with Apple ID3 timestamp)
+const adtsFrame = new Uint8Array(16);
+adtsFrame[0] = 0xff; adtsFrame[1] = 0xf1; adtsFrame[2] = 0x4c; // 48kHz AAC-LC
+adtsFrame[3] = 0x80; adtsFrame[4] = 0x02; adtsFrame[5] = 0x1f; // length = 16
+adtsFrame[6] = 0xfc;
+const tsAdts = new StreamMuxer.MpegTsMuxer().muxChunk(vTs, [adtsFrame]);
+const adtsInfo = StreamMuxer.parseTsInfo(tsAdts);
+assert.ok(adtsInfo.streams.some(s => s.streamType === 0x0f && s.pid === 0x0101), 'ADTS AAC must mux to PID 0x0101');
+
+// fMP4 init merge & fragment track_ID rewrite
+const box = (type, body) => {
+  const b = new Uint8Array(8 + body.length);
+  new DataView(b.buffer).setUint32(0, b.length, false);
+  for (let i = 0; i < 4; i += 1) b[4 + i] = type.charCodeAt(i);
+  b.set(body, 8);
+  return b;
+};
+const cat = arr => {
+  const out = new Uint8Array(arr.reduce((s, a) => s + a.length, 0));
+  let o = 0;
+  for (const a of arr) { out.set(a, o); o += a.length; }
+  return out;
+};
+const makeInit = origId => {
+  const ftyp = box('ftyp', new Uint8Array([0x69, 0x73, 0x6f, 0x6d, 0, 0, 0, 0]));
+  const mvhdBody = new Uint8Array(100);
+  new DataView(mvhdBody.buffer).setUint32(96, origId + 1, false);
+  const tkhdBody = new Uint8Array(84);
+  new DataView(tkhdBody.buffer).setUint32(12, origId, false);
+  const trexBody = new Uint8Array(24);
+  new DataView(trexBody.buffer).setUint32(4, origId, false);
+  const moov = box('moov', cat([box('mvhd', mvhdBody), box('trak', box('tkhd', tkhdBody)), box('mvex', box('trex', trexBody))]));
+  return cat([ftyp, moov]);
+};
+const mergedInit = StreamMuxer.Fmp4Muxer.mergeInitSegments(makeInit(1), makeInit(1));
+const mBoxes = StreamMuxer.Fmp4Muxer.parseBoxes(mergedInit);
+const moovBox = mBoxes.find(b => b.type === 'moov');
+assert.ok(moovBox, 'Merged fMP4 must contain moov');
+const moovKids = StreamMuxer.Fmp4Muxer.parseBoxes(mergedInit, moovBox.start + 8, moovBox.end);
+const traks = moovKids.filter(b => b.type === 'trak');
+assert.equal(traks.length, 2, 'Merged moov must contain 2 traks');
+const dvInit = new DataView(mergedInit.buffer);
+assert.equal(dvInit.getUint32(traks[0].start + 8 + 8 + 12, false), 1, 'Video trak ID must be 1');
+assert.equal(dvInit.getUint32(traks[1].start + 8 + 8 + 12, false), 2, 'Audio trak ID must be 2');
+
+const tfhdBody = new Uint8Array(8);
+new DataView(tfhdBody.buffer).setUint32(4, 1, false);
+const frag = box('moof', box('traf', box('tfhd', tfhdBody)));
+const rewritten = StreamMuxer.Fmp4Muxer.rewriteFragmentTrackId(frag, 2);
+assert.equal(new DataView(rewritten.buffer).getUint32(28, false), 2, 'Rewritten tfhd track_ID must be 2');
+
+console.log('Muxer binary tests OK (TS+TS, TS+ADTS, fMP4, pairing, scoring)');
 
 // 6. Validate MCP schema, handlers, and documentation
 const mcpSchema = JSON.parse(fs.readFileSync(path.join(rootDir, 'mcp/mcp.json'), 'utf8'));

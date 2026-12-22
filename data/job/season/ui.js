@@ -42,6 +42,9 @@
     btnFocusTab: document.getElementById('sp-focus-tab'),
     btnManualResume: document.getElementById('sp-manual-resume'),
     btnManualSkip: document.getElementById('sp-manual-skip'),
+    controlsDetails: document.getElementById('sp-controls-details'),
+    controlsSummary: document.getElementById('sp-controls-summary'),
+    btnIntroSeason: document.getElementById('intro-open-season'),
     controlsGrid: document.getElementById('sp-controls-grid'),
     seasonList: document.getElementById('sp-season-list'),
     btnSeasonCurrent: document.getElementById('sp-season-current'),
@@ -57,6 +60,7 @@
     skipExisting: document.getElementById('sp-skip-existing'),
     closePopups: document.getElementById('sp-close-popups'),
     mirrorFallback: document.getElementById('sp-mirror-fallback'),
+    cloudflareWaitSec: document.getElementById('sp-cloudflare-wait-sec'),
     timeoutSec: document.getElementById('sp-timeout-sec'),
     playRetries: document.getElementById('sp-play-retries'),
     delaySec: document.getElementById('sp-delay-sec'),
@@ -88,11 +92,14 @@
     e.returnValue = 'Téléchargement de saison en cours...';
   };
 
-  const setView = view => {
+  const setView = (view, persist = true) => {
     const isSeason = view === 'season';
     document.body.dataset.view = isSeason ? 'season' : 'media';
     els.tabMedia.setAttribute('aria-selected', String(!isSeason));
     els.tabSeason.setAttribute('aria-selected', String(isSeason));
+    if (persist) {
+      chrome.storage.local.set({'season-last-view': isSeason ? 'season' : 'media'});
+    }
     if (isSeason && !inspectedOnce && tabId) {
       runInspect();
     }
@@ -100,6 +107,7 @@
 
   els.tabMedia.addEventListener('click', () => setView('media'));
   els.tabSeason.addEventListener('click', () => setView('season'));
+  els.btnIntroSeason?.addEventListener('click', () => setView('season'));
 
   // Sync detected media count badge on Media tab
   const syncMediaBadge = () => {
@@ -140,6 +148,19 @@
   const renderControls = () => {
     els.controlsGrid.textContent = '';
     const selectors = inspected?.selectors || {};
+    const foundCount = ROLES.filter(r => Boolean(selectors[r.key]?.selector)).length;
+    const manualCount = ROLES.filter(r => selectors[r.key]?.source === 'manual').length;
+    if (els.controlsSummary) {
+      els.controlsSummary.textContent = manualCount > 0 ?
+        `${foundCount}/${ROLES.length} (${manualCount} manuel)` :
+        `${foundCount}/${ROLES.length} auto`;
+      els.controlsSummary.className = manualCount > 0 ?
+        'sp-pill sp-pill-manual' :
+        (foundCount >= 2 ? 'sp-pill sp-pill-auto' : 'sp-pill sp-pill-warn');
+    }
+    if (els.controlsDetails && inspected && !selectors.season?.selector && !selectors.episode?.selector && !selectors.next?.selector) {
+      els.controlsDetails.open = true;
+    }
 
     for (const role of ROLES) {
       const desc = selectors[role.key];
@@ -689,8 +710,9 @@
       quality: els.quality.value,
       closePopups: els.closePopups.checked,
       mirrorFallback: els.mirrorFallback.checked,
-      playRetries: Math.max(1, Number(els.playRetries.value) || 3),
-      streamTimeoutSec: Math.max(5, Number(els.timeoutSec.value) || 20),
+      cloudflareWaitSec: Math.max(5, Number(els.cloudflareWaitSec?.value) || 15),
+      playRetries: Math.max(1, Number(els.playRetries.value) || 4),
+      streamTimeoutSec: Math.max(5, Number(els.timeoutSec.value) || 30),
       delayBetweenEpisodesSec: Math.max(0, Number(els.delaySec.value) || 0),
       selectors: inspected?.selectors || {}
     });
@@ -700,13 +722,17 @@
   chrome.storage.local.get({
     'season-quality': 'highest',
     'season-subfolders': true,
-    'season-skip-existing': true
+    'season-skip-existing': true,
+    'season-last-view': 'media'
   }).then(prefs => {
     els.quality.value = prefs['season-quality'];
     if (!els.subfolders.disabled) {
       els.subfolders.checked = prefs['season-subfolders'];
     }
     els.skipExisting.checked = prefs['season-skip-existing'];
+    if (args.get('view') !== 'season' && prefs['season-last-view'] === 'season') {
+      setView('season', false);
+    }
   });
   els.quality.addEventListener('change', () => chrome.storage.local.set({'season-quality': els.quality.value}));
   els.subfolders.addEventListener('change', () => chrome.storage.local.set({'season-subfolders': els.subfolders.checked}));
