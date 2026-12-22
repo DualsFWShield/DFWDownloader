@@ -150,6 +150,19 @@
     return part;
   };
 
+  const PREV_TEXT_RE = /pr[ée]c[ée]dent|prev(?:ious)?\b|ctrl-prev/i;
+
+  const isManualDescriptor = desc => Boolean(desc && desc.source === 'manual' && desc.selector);
+
+  const isPreviousControl = el => {
+    if (!el) {
+      return false;
+    }
+    const text = safeText(el, 64);
+    const clsId = `${el.id || ''} ${typeof el.className === 'string' ? el.className : ''} ${typeof el.firstElementChild?.className === 'string' ? el.firstElementChild.className : ''}`;
+    return PREV_TEXT_RE.test(text + ' ' + clsId);
+  };
+
   const buildResilientSelector = el => {
     if (!el || el.nodeType !== 1) {
       return '';
@@ -158,6 +171,27 @@
       const idSel = `#${cssEscape(el.id)}`;
       if (queryAllSafe(idSel).length === 1) {
         return idSel;
+      }
+    }
+
+    // For wrapper links/buttons (e.g. <a><div class="ctrl-net yes-active">Épisode suivant</div></a>),
+    // anchor on a stable child class via :has() so sibling links (e.g. Épisode précédent) cannot collide.
+    const tag = el.tagName.toLowerCase();
+    if ((tag === 'a' || tag === 'button') && el.firstElementChild?.classList?.length) {
+      const childStable = [...el.firstElementChild.classList]
+        .filter(c => c && c.length < 36 && !DYNAMIC_CLASS_RE.test(c) && !HASH_CLASS_RE.test(c));
+      for (const cls of childStable) {
+        const hasSel = `${tag}:has(.${cssEscape(cls)})`;
+        if (queryAllSafe(hasSel).length === 1) {
+          return hasSel;
+        }
+        if (el.parentElement) {
+          const parentPart = buildSimplePart(el.parentElement, false);
+          const scopedHasSel = `${parentPart} > ${tag}:has(.${cssEscape(cls)})`;
+          if (queryAllSafe(scopedHasSel).length === 1) {
+            return scopedHasSel;
+          }
+        }
       }
     }
 
@@ -948,8 +982,8 @@
     const seasonAuto = detectSeasonControl();
     const episodeAuto = detectEpisodeControl(seasonAuto.element);
 
-    // Resolve season list
-    const seasonDesc = saved.season?.selector ? saved.season : seasonAuto.descriptor;
+    // Resolve season list (only pin manual overrides; otherwise re-detect live)
+    const seasonDesc = isManualDescriptor(saved.season) ? saved.season : seasonAuto.descriptor;
     let seasons = [];
     let currentSeasonIndex = 0;
     if (seasonDesc?.mode === 'select') {
@@ -965,7 +999,7 @@
     }
 
     // Resolve episode list (handles multi-select-per-season sites automatically)
-    const epDesc = saved.episode?.selector ? saved.episode : episodeAuto.descriptor;
+    const epDesc = isManualDescriptor(saved.episode) ? saved.episode : episodeAuto.descriptor;
     let episodes = [];
     let currentEpisodeIndex = 0;
     if (epDesc?.mode === 'select') {
@@ -980,18 +1014,24 @@
       currentEpisodeIndex = Math.max(0, episodes.findIndex(o => o.selected));
     }
 
-    // Resolve Next button
-    const nextDesc = saved.next?.selector ? saved.next : detectNextButton(seasonAuto.element?.closest('[class*="ctrl"], form'));
-    const nextEl = nextDesc?.selector ? querySafe(nextDesc.selector) : null;
+    // Resolve Next button (never reuse auto Ep1 selector; reject "Previous" collisions)
+    const ctrlContainer = seasonAuto.element?.closest('[class*="ctrl"], form') || episodeAuto.element?.closest('[class*="ctrl"], form');
+    let nextDesc = isManualDescriptor(saved.next) ? saved.next : detectNextButton(ctrlContainer);
+    let nextEl = nextDesc?.selector ? querySafe(nextDesc.selector) : null;
+    if (nextEl && isPreviousControl(nextEl)) {
+      nextDesc = detectNextButton(ctrlContainer);
+      nextEl = nextDesc?.selector ? querySafe(nextDesc.selector) : null;
+    }
     const nextDisabled = !nextEl || !isVisible(nextEl) || isControlDisabled(nextEl);
     const nextHref = nextEl?.getAttribute?.('href') || nextEl?.href || '';
 
     // Resolve Mirror list
-    const mirrorDesc = saved.mirror?.selector ? saved.mirror : detectMirrorControl();
+    const mirrorDesc = isManualDescriptor(saved.mirror) ? saved.mirror : detectMirrorControl();
     const mirrors = readMirrorsFromDescriptor(mirrorDesc);
 
     const playerIframes = detectPlayerIframes();
     const videoInfo = getVideoInfo();
+    const videoSrcs = [...document.querySelectorAll('video')].map(v => v.currentSrc || v.src || '').join(',');
 
     return {
       isTop: true,
@@ -1009,7 +1049,8 @@
       hasPlayerIframe: playerIframes.length > 0,
       playerIframeSrcs: playerIframes.map(i => i.src),
       captcha,
-      domSignature: `${location.href}|s${currentSeasonIndex}|e${currentEpisodeIndex}|i${playerIframes.map(i => i.src).join(',')}`
+      // Exclude dropdown selectedIndex so changing a <select> never fakes a page transition
+      domSignature: `${location.href}|t:${document.title}|i:${playerIframes.map(i => i.src).join(',')}|v:${videoSrcs}`
     };
   };
 
@@ -1035,15 +1076,26 @@
     }
     catch (e) {}
     el.dispatchEvent(new MouseEvent('mouseup', opts));
-    el.dispatchEvent(new MouseEvent('click', opts));
-    if (typeof el.click === 'function' && el.tagName !== 'svg') {
-      try {
-        // Avoid double-submitting forms/links if dispatchEvent already handled default
-        if (el.tagName === 'DIV' || el.tagName === 'SPAN') {
-          el.click();
+
+    const tag = el.tagName?.toUpperCase();
+    const isSubmit = (tag === 'BUTTON' || tag === 'INPUT') && el.type === 'submit' && el.form;
+    if (isSubmit) {
+      if (typeof el.form.requestSubmit === 'function') {
+        try {
+          el.form.requestSubmit(el);
+          return;
         }
+        catch (e) {}
       }
-      catch (e) {}
+      el.click?.();
+      return;
+    }
+
+    if (typeof el.click === 'function' && tag !== 'SVG') {
+      el.click();
+    }
+    else {
+      el.dispatchEvent(new MouseEvent('click', opts));
     }
   };
 
@@ -1070,12 +1122,12 @@
       `top:${Math.max(0, rect.top - 4)}px`,
       `width:${Math.max(12, rect.width + 8)}px`,
       `height:${Math.max(12, rect.height + 8)}px`,
-      'border:3px solid #2563eb',
-      'background:rgba(37,99,235,0.2)',
+      'border:2px solid #38bdf8',
+      'background:rgba(56,189,248,0.2)',
       'border-radius:6px',
       'pointer-events:none',
       'z-index:2147483647',
-      'box-shadow:0 0 0 4px rgba(255,255,255,0.75)'
+      'box-shadow:0 0 0 2px rgba(11,13,17,0.8), 0 0 18px rgba(56,189,248,0.4)'
     ].join(';');
     document.documentElement.appendChild(box);
     setTimeout(() => box.remove(), 2200);
@@ -1086,7 +1138,7 @@
     if (window !== window.top) {
       return {ok: false};
     }
-    const desc = seasonDescriptor?.selector ? seasonDescriptor : detectSeasonControl().descriptor;
+    const desc = isManualDescriptor(seasonDescriptor) ? seasonDescriptor : detectSeasonControl().descriptor;
     if (!desc?.selector) {
       return {ok: false, reason: 'NO_SEASON_SELECTOR'};
     }
@@ -1110,7 +1162,7 @@
       await new Promise(r => setTimeout(r, 350));
 
       let episodeUrlHint = '';
-      const epSel = resolveActiveEpisodeSelect(episodeDescriptor || detectEpisodeControl(sel).descriptor);
+      const epSel = resolveActiveEpisodeSelect((isManualDescriptor(episodeDescriptor) ? episodeDescriptor : null) || detectEpisodeControl(sel).descriptor);
       if (epSel && epSel.tagName === 'SELECT' && epSel.options.length > 0) {
         const clamped = Math.max(0, Math.min(epSel.options.length - 1, targetEpisodeIndex));
         const epOpt = epSel.options[clamped];
@@ -1123,7 +1175,7 @@
         epSel.dispatchEvent(new Event('change', {bubbles: true}));
       }
 
-      const goDesc = goDescriptor?.selector ? goDescriptor : detectGoButton(sel, epSel);
+      const goDesc = isManualDescriptor(goDescriptor) ? goDescriptor : detectGoButton(sel, epSel);
       const goEl = goDesc?.selector ? querySafe(goDesc.selector) : null;
       let usedGo = false;
       if (goEl && isVisible(goEl)) {
@@ -1157,7 +1209,7 @@
     if (window !== window.top) {
       return {ok: false};
     }
-    const desc = episodeDescriptor?.selector ? episodeDescriptor : detectEpisodeControl(null).descriptor;
+    const desc = isManualDescriptor(episodeDescriptor) ? episodeDescriptor : detectEpisodeControl(null).descriptor;
     if (!desc?.selector) {
       return {ok: false, reason: 'NO_EPISODE_SELECTOR'};
     }
@@ -1179,7 +1231,7 @@
 
       await new Promise(r => setTimeout(r, 200));
 
-      const goDesc = goDescriptor?.selector ? goDescriptor : detectGoButton(null, sel);
+      const goDesc = isManualDescriptor(goDescriptor) ? goDescriptor : detectGoButton(null, sel);
       const goEl = goDesc?.selector ? querySafe(goDesc.selector) : null;
       let usedGo = false;
       if (goEl && isVisible(goEl)) {
@@ -1204,11 +1256,15 @@
     if (window !== window.top) {
       return {clicked: false};
     }
-    const desc = nextDescriptor?.selector ? nextDescriptor : detectNextButton(null);
+    let desc = isManualDescriptor(nextDescriptor) ? nextDescriptor : detectNextButton(null);
+    let el = desc?.selector ? querySafe(desc.selector) : null;
+    if (el && isPreviousControl(el)) {
+      desc = detectNextButton(null);
+      el = desc?.selector ? querySafe(desc.selector) : null;
+    }
     if (!desc?.selector) {
       return {clicked: false, disabled: true, reason: 'NO_NEXT_SELECTOR'};
     }
-    const el = querySafe(desc.selector);
     if (!el || !isVisible(el) || isControlDisabled(el)) {
       return {clicked: false, disabled: true, reason: 'NEXT_DISABLED'};
     }
@@ -1221,11 +1277,11 @@
     if (window !== window.top) {
       return {clicked: false};
     }
-    const desc = mirrorDescriptor?.selector ? mirrorDescriptor : detectMirrorControl();
+    const desc = isManualDescriptor(mirrorDescriptor) ? mirrorDescriptor : detectMirrorControl();
     if (!desc?.selector) {
       return {clicked: false, totalMirrors: 0};
     }
-    const pref = String(preferredText || '').trim().toLowerCase();
+    const pref = String(preferredText || mirrorDescriptor?.preferredText || '').trim().toLowerCase();
 
     if (desc.mode === 'select') {
       const sel = querySafe(desc.selector);

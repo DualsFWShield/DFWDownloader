@@ -28,30 +28,30 @@
     once.done = true;
 
     network.types({core: true, extra: true}).then(types => chrome.contextMenus.create({
-      title: 'Download with Live Stream Downloader',
+      title: 'Télécharger avec DFWDownloader',
       id: 'download-link',
       contexts: ['link'],
       targetUrlPatterns: types.map(s => '*://*/*.' + s + '*')
     }));
     chrome.contextMenus.create({
-      title: 'Download with Live Stream Downloader',
+      title: 'Télécharger avec DFWDownloader',
       id: 'download-media',
       contexts: ['audio', 'video']
     });
     chrome.contextMenus.create({
-      title: 'Extract Links',
+      title: 'Extraire les liens',
       id: 'extract-links',
       contexts: ['selection']
     });
     chrome.contextMenus.create({
-      title: 'Clear Detected Media List',
+      title: 'Effacer les médias détectés',
       id: 'clear',
       contexts: ['action'],
       documentUrlPatterns: ['*://*/*']
     });
     // the parent of the plugins menus (e.g. blob-detector); must be created synchronously
     chrome.contextMenus.create({
-      title: 'Detect Media',
+      title: 'Détection des médias',
       id: 'detect-media-root',
       contexts: ['action'],
       documentUrlPatterns: ['*://*/*']
@@ -59,7 +59,7 @@
     chrome.storage.local.get({
       'detect-media': true
     }, prefs => chrome.contextMenus.create({
-      title: 'Enable',
+      title: 'Activée',
       id: 'detect-media-enable',
       type: 'checkbox',
       checked: prefs['detect-media'],

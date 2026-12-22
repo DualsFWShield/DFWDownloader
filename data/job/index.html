@@ -1,10 +1,11 @@
 <!DOCTYPE html>
-<html translate="no">
+<html translate="no" lang="fr">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="google" content="notranslate">
-  <title>Download a Media</title>
+  <meta name="color-scheme" content="dark">
+  <title>DFWDownloader</title>
   <link rel="stylesheet" type="text/css" href="index.css">
   <link rel="stylesheet" type="text/css" href="season/season.css">
 </head>
@@ -14,16 +15,25 @@
     <progress id="current-progress" value="0" max="100"></progress>
   </div>
 
-  <nav id="view-tabs" role="tablist" aria-label="Mode de téléchargement">
-    <button type="button" role="tab" data-tab="media" aria-selected="true">
-      Médias détectés <span id="tab-media-count" class="tab-badge" hidden>0</span>
-    </button>
-    <button type="button" role="tab" data-tab="season" aria-selected="false">
-      Téléchargement Saison / Auto <span id="tab-season-dot" class="tab-dot" hidden></span>
-    </button>
-  </nav>
+  <header id="app-header">
+    <div class="brand">
+      <img src="images/logo.svg" alt="" width="24" height="24" class="brand-logo">
+      <span class="brand-name">DFWDownloader</span>
+      <span class="brand-badge">MV3</span>
+    </div>
+    <nav id="view-tabs" role="tablist" aria-label="Mode de téléchargement">
+      <button type="button" role="tab" data-tab="media" aria-selected="true">
+        Médias détectés <span id="tab-media-count" class="tab-badge" hidden>0</span>
+      </button>
+      <button type="button" role="tab" data-tab="season" aria-selected="false">
+        Saisons / Auto <span id="tab-season-dot" class="tab-dot" hidden></span>
+      </button>
+    </nav>
+  </header>
 
-  <div id="forbidden-container">This page includes <span id="forbiddens">0</span> link(s) that are excluded per the website owner's request.</div>
+  <div id="forbidden-container" role="status">
+    Cette page inclut <span id="forbiddens">0</span> lien(s) exclus à la demande du propriétaire du site.
+  </div>
 
   <template id="entry">
     <label class="entry">
@@ -33,46 +43,58 @@
       <span data-id="ext">Extension</span>
       <span data-id="size">Size</span>
       <span data-id="href">Link</span>
-      <input type="button" data-id="rename" value="Rename" disabled title="Rename the downloaded file to the name resolved from the server. This will overwrite an existing file with the same name">
-      <input type="button" data-id="copy" value="Copy" title="Copy the media link to the clipboard">
-      <input type="submit" data-id="queue" data-action="queue" value="Queue" title="Queue this job: pick a location now, then Start or Cancel Queue later. Double ESC cancels all queued items">
-      <input type="submit" data-id="download" data-action="download" value="Download" title="Download this job now: pick a location and start immediately">
+      <input type="button" data-id="rename" value="Rename" disabled title="Renommer le fichier selon le nom résolu par le serveur (écrase un fichier existant)">
+      <input type="button" data-id="copy" value="Copy" title="Copier le lien du média dans le presse-papiers">
+      <input type="submit" data-id="queue" data-action="queue" value="Queue" title="Mettre en file d'attente : choisissez le fichier maintenant puis démarrez plus tard (double Échap annule tout)">
+      <input type="submit" data-id="download" data-action="download" value="Download" title="Choisir l'emplacement et démarrer le téléchargement immédiatement">
     </label>
   </template>
+
   <div id="intro">
-    <div>There is no media on this tab. To add new downloading jobs:</div>
-    <ul>
-      <li>Drag and drop HTML links</li>
-      <li>Drag and drop selected text to extract links</li>
-      <li>Drag and drop a local M3U8 manifest</li>
-      <li>Use Ctrl + V or Command + V to extract links from the clipboard</li>
-    </ul>
+    <div class="intro-card">
+      <div class="intro-icon" aria-hidden="true">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none">
+          <path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <h2>Aucun média détecté sur cet onglet</h2>
+      <p class="intro-subtitle">Lancez la lecture sur la page source, passez en mode <strong>Saisons / Auto</strong>, ou ajoutez une source :</p>
+      <ul class="intro-tips">
+        <li>Glisser-déposer des liens HTML</li>
+        <li>Glisser-déposer du texte sélectionné</li>
+        <li>Glisser-déposer un manifeste M3U8 local</li>
+        <li><kbd>Ctrl</kbd> + <kbd>V</kbd> / <kbd>⌘</kbd> + <kbd>V</kbd> pour importer depuis le presse-papiers</li>
+      </ul>
+    </div>
   </div>
+
   <dialog id="prompt">
     <form>
       <p></p>
       <input name="value" type="text" autofocus>
       <menu>
-        <button type="submit" value="default" accesskey="c" title="Enter"><u>C</u>onfirm</button>
-        <button type="submit" value="extra" data-id="extra-0" accesskey="0" title="Alt + 0 or Control + Option + 0"></button>
-        <button type="submit" value="extra" data-id="extra-1" accesskey="1" title="Alt + 1 or Control + Option + 1"></button>
-        <button type="submit" value="extra" data-id="extra-2" accesskey="2" title="Alt + 2 or Control + Option + 2"></button>
-        <button type="button" value="cancel" title="Escape">Cancel</button>
+        <button type="submit" value="default" accesskey="c" title="Entrée"><u>C</u>onfirm</button>
+        <button type="submit" value="extra" data-id="extra-0" accesskey="0" title="Alt + 0"></button>
+        <button type="submit" value="extra" data-id="extra-1" accesskey="1" title="Alt + 1"></button>
+        <button type="submit" value="extra" data-id="extra-2" accesskey="2" title="Alt + 2"></button>
+        <button type="button" value="cancel" title="Échap">Cancel</button>
       </menu>
     </form>
   </dialog>
+
   <div id="hrefs-container">
     <form id="hrefs"></form>
   </div>
+
   <section id="season-panel" role="tabpanel" aria-label="Téléchargement automatique de saison" hidden>
     <div id="season-no-tab" class="sp-notice" hidden>
-      Ouvrez cette fenêtre depuis un onglet de streaming (clic sur l'icône de l'extension ou clic droit → « Auto-Download Season / Series ») pour piloter une saison.
+      Ouvrez DFWDownloader depuis un onglet de streaming (icône de l'extension ou clic droit → « DFWDownloader — Télécharger une saison ») pour piloter une saison.
     </div>
 
     <div id="season-main">
-      <header class="sp-header">
+      <div class="sp-header">
         <div class="sp-site">
-          <strong>Site :</strong>
+          <span class="sp-site-label">Source</span>
           <span id="sp-hostname">-</span>
           <span id="sp-captcha-badge" class="sp-pill sp-pill-warn" hidden>Anti-bot détecté</span>
         </div>
@@ -80,9 +102,9 @@
           <button type="button" id="sp-autodetect">Auto-détecter</button>
           <button type="button" id="sp-reset-profile" title="Supprimer les sélecteurs enregistrés pour ce site">Réinitialiser</button>
         </div>
-      </header>
+      </div>
 
-      <div id="season-manual-banner" class="sp-manual-banner" hidden>
+      <div id="season-manual-banner" class="sp-manual-banner" role="alert" hidden>
         <div class="sp-manual-text">
           <strong>Action requise :</strong>
           <span id="sp-manual-reason"></span>
@@ -95,7 +117,7 @@
       </div>
 
       <section class="sp-card">
-        <div class="sp-card-title">Contrôles de la page (Auto + Element Picker)</div>
+        <div class="sp-card-title">Contrôles de la page — Auto &amp; Element Picker</div>
         <div id="sp-controls-grid" class="sp-controls-grid"></div>
       </section>
 
@@ -104,7 +126,7 @@
         <div class="sp-season-toolbar">
           <div id="sp-season-list" class="sp-season-list"></div>
           <div class="sp-season-quick">
-            <button type="button" id="sp-season-current">Saison actuelle</button>
+            <button type="button" id="sp-season-current">Actuelle</button>
             <button type="button" id="sp-season-all">Toutes</button>
             <button type="button" id="sp-season-none">Aucune</button>
           </div>
@@ -117,14 +139,14 @@
           </label>
           <label class="sp-field">
             <span>Modèle de nom de fichier</span>
-            <input type="text" id="sp-filename-template" value="{series} - S{S}E{E}" title="Variables : {series}, {S}, {E}, {s}, {e}, {season}, {episode}, {title}">
+            <input type="text" id="sp-filename-template" value="{series.dot}.s{s}.e{e}" title="Variables : {series.dot}, {series}, {s}, {e}, {S}, {E}, {season}, {episode}, {title} — Ex : Dexter.Resurection.s2.e10.mkv">
           </label>
           <label class="sp-field">
-            <span>Épisode de départ (1re saison)</span>
+            <span>Épisode de départ</span>
             <input type="number" id="sp-start-ep" min="1" value="1">
           </label>
           <label class="sp-field">
-            <span>Épisode de fin (0 = jusqu'à la fin)</span>
+            <span>Épisode de fin (0 = fin)</span>
             <input type="number" id="sp-end-ep" min="0" value="0">
           </label>
           <label class="sp-field">
@@ -160,7 +182,7 @@
             </label>
             <label class="sp-check-inline">
               <input type="checkbox" id="sp-mirror-fallback" checked>
-              <span>Essayer un autre lecteur en cas d'échec</span>
+              <span>Fallback lecteur en cas d'échec</span>
             </label>
             <label class="sp-field">
               <span>Timeout détection flux (s)</span>
@@ -175,7 +197,7 @@
               <input type="number" id="sp-delay-sec" min="0" max="60" value="2">
             </label>
             <label class="sp-field">
-              <span>Limite max épisodes (0 = illimité)</span>
+              <span>Max épisodes (0 = illimité)</span>
               <input type="number" id="sp-max-eps" min="0" value="0">
             </label>
           </div>
@@ -193,12 +215,12 @@
         <div class="sp-progress-group">
           <div class="sp-progress-label">
             <span id="sp-global-label">Progression globale</span>
-            <span id="sp-global-counter">0 / 0</span>
+            <span id="sp-global-counter" class="tabular">0 / 0</span>
           </div>
           <progress id="sp-global-progress" value="0" max="1"></progress>
           <div class="sp-progress-label">
             <span id="sp-ep-label">Épisode en cours</span>
-            <span id="sp-ep-detail">-</span>
+            <span id="sp-ep-detail" class="tabular">-</span>
           </div>
           <progress id="sp-ep-progress" value="0" max="100"></progress>
         </div>
@@ -213,39 +235,39 @@
       </section>
     </div>
   </section>
+
   <div id="tools">
-    <button id="select-none" accesskey="n" title="Alt + N or Control + Option + N">Select <u>N</u>one</button>
-    <button id="select-all" accesskey="a" title="Alt + A or Control + Option + A">Select <u>A</u>ll</button>
-    &bull;
-    <button id="remove-duplicates" accesskey="r" title="Alt + R or Control + Option + R"><u>R</u>emove Duplicates</button>
-    <button id="keep-hls" accesskey="m" title="Alt + M or Control + Option + M">Keep <u>M</u>3U8</button>
-    &bull;
-    <button  id="download-all" disabled accesskey="d" title="Alt + D or Control + Option + D"><u>D</u>ownload Selected</button>
-  &bull;
-  <button id="start-queue" disabled accesskey="q" title="Alt + Q or Control + Option + Q. Download every queued job one after another, in the order queued; no need to press Start per job">Start <u>Q</u>ueue Download</button>
+    <div class="tools-group">
+      <button id="select-none" accesskey="n" title="Alt + N ou Ctrl + Option + N">Select <u>N</u>one</button>
+      <button id="select-all" accesskey="a" title="Alt + A ou Ctrl + Option + A">Select <u>A</u>ll</button>
+      <button id="remove-duplicates" accesskey="r" title="Alt + R ou Ctrl + Option + R"><u>R</u>emove Duplicates</button>
+      <button id="keep-hls" accesskey="m" title="Alt + M ou Ctrl + Option + M">Keep <u>M</u>3U8</button>
+    </div>
+    <div class="tools-group">
+      <button id="download-all" disabled accesskey="d" title="Alt + D ou Ctrl + Option + D"><u>D</u>ownload Selected</button>
+      <button id="start-queue" disabled accesskey="q" title="Alt + Q ou Ctrl + Option + Q. Télécharger tous les éléments en file d'attente">Start <u>Q</u>ueue Download</button>
+    </div>
   </div>
+
   <footer>
-    <div id="options">
+    <div id="options" tabindex="0" aria-label="Options">
       <div>
         <div>
-          <div class="contents" title="Filename format
+          <div class="contents" title="Format de nom de fichier
 
-  Acceptable Keywords:
-    [meta.name] (default)
+  Variables :
+    [meta.name] (défaut)
     [title]
     [hostname]
-    [q:query|method|default-value]
-
-Use the [key] format for simple lookup, or chain transformations with [key]<search, replace><search, replace>...
-The search pattern is a RegExp. For instance, <\s, _> replaces all spaces in the value with underscores.">
+    [q:query|method|default-value]">
             <label for="filename">Filename <a data-href="faq10" target="_blank">Format</a></label>
             <input type="text" id="filename">
           </div>
-          <div class="contents" title="Download jobs with multiple threads to increase speed">
+          <div class="contents" title="Nombre de threads parallèles (1-5)">
             <label for="threads">Number of Threads (1-5)</label>
             <input type="number" min="1" max="5" value="3" id="threads">
           </div>
-          <div class="contents"  title="Number of network erros for single thread before failing">
+          <div class="contents" title="Nombre maximal d'erreurs réseau par thread">
             <label for="error-tolerance">Error Threshold (1-100)</label>
             <input type="number" min="1" max="100" value="30" id="error-tolerance">
           </div>
@@ -255,13 +277,9 @@ The search pattern is a RegExp. For instance, <\s, _> replaces all spaces in the
           </div>
           <label for="autoclose">Auto Close When Done</label>
           <input type="checkbox" id="autoclose">
-          <label for="online-resolve-name">Try to Resolve Filename from Server</label>
+          <label for="online-resolve-name">Resolve Filename from Server</label>
           <input type="checkbox" id="online-resolve-name">
-          <div class="contents" title="When enabled, batch files are numbered sequentially from 1 (mov_bbb - 1.mp4, mov_bbb - 2.mp4), even when the plain name (mov_bbb.mp4) is free.
-
-When disabled, a name used only once is kept as-is (mov_bbb.mp4); names that appear multiple times — in the selection or, for queued downloads, in the list — are numbered from 1 (mov_bbb - 1.mp4, mov_bbb - 2.mp4).
-
-Applies to Download Selected and queued downloads. Single downloads are not numbered.">
+          <div class="contents" title="Numéroter systématiquement les fichiers en lot à partir de 1">
             <label for="strict-batch-numbering">Strict Batch Numbering</label>
             <input type="checkbox" id="strict-batch-numbering">
           </div>
@@ -278,21 +296,21 @@ Applies to Download Selected and queued downloads. Single downloads are not numb
             <option value="lowest">Select Lowest Quality</option>
           </select>
           <span class="sep"></span>
-          <a target="_blank" href="https://webbrowsertools.com/test-download-with/">Test Video Downloading</a>
-          <a target="_blank" href="https://webbrowsertools.com/repair-video/">Repair Video File</a>
+          <a target="_blank" href="https://github.com/DualsFWShield/DFWDownloader">DFWDownloader sur GitHub</a>
         </div>
       </div>
     </div>
-    <div title="All requests to the server will contain this URL as the Referrer header. Click to copy to the clipboard" id="referer-selector">
-      <b>Referrer</b>: <span id="referer">-</span>
+    <div title="En-tête Referer envoyé au serveur (cliquer pour copier)" id="referer-selector">
+      <b>Referrer</b> <span id="referer">-</span>
     </div>
-    <div id="title-selector" title="Click to copy to the clipboard">
-      <b>Page Title</b>: <span id="title">-</span>
+    <div id="title-selector" title="Cliquer pour copier">
+      <b>Title</b> <span id="title">-</span>
     </div>
-    <div id="page-selector" title="Click to copy to the clipboard">
-      <b>Page Link</b>: <span id="page">-</span>
+    <div id="page-selector" title="Cliquer pour copier">
+      <b>Page</b> <span id="page">-</span>
     </div>
   </footer>
+
   <!-- MyGet -->
   <script type="text/javascript" src="mget/mget.js"></script>
   <script type="text/javascript" src="mget/plugins/static.js"></script>
@@ -303,8 +321,6 @@ Applies to Download Selected and queued downloads. Single downloads are not numb
   <!-- Parsers -->
   <script type="text/javascript" src="externals/m3u8-parser.js"></script>
   <script type="text/javascript" src="externals/mpd-parser.js"></script>
-  <!-- MP4Box -->
-  <!-- <script type="text/javascript" src="externals/mp4box.all.js"></script> -->
   <!-- Page -->
   <script type="text/javascript" src="/network/core.js"></script>
   <script type="text/javascript" src="file-picker-polyfill.js"></script>
@@ -314,8 +330,6 @@ Applies to Download Selected and queued downloads. Single downloads are not numb
   <script type="text/javascript" src="build.js"></script>
   <script type="text/javascript" src="index.js"></script>
   <!-- Plugins -->
-  <!-- <script type="text/javascript" src="plugins/codec.js"></script> -->
-  <!-- <script type="text/javascript" src="plugins/preview.js"></script> -->
   <script type="text/javascript" src="plugins/unload.js"></script>
   <script type="text/javascript" src="plugins/threads.js"></script>
   <script type="text/javascript" src="plugins/quality.js"></script>

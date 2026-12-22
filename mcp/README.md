@@ -80,7 +80,7 @@ Toutes les erreurs retournent un format unifié :
   "hostname": "example-streaming.test",
   "profile": {
     "seriesTitle": "Example Series",
-    "filenameTemplate": "{series} - S{S}E{E}",
+    "filenameTemplate": "{series.dot}.s{s}.e{e}",
     "selectors": {
       "play": {"selector": "#click_me", "mode": "button", "inIframe": false},
       "next": {"selector": "a > div.ctrl-net", "mode": "button"}
@@ -102,7 +102,7 @@ Actions supportées : `list`, `get`, `set`, `reset`.
   "useSubfolders": true,
   "skipExisting": true,
   "seriesTitle": "Example Series",
-  "filenameTemplate": "{series} - S{S}E{E}"
+  "filenameTemplate": "{series.dot}.s{s}.e{e}"
 }
 ```
 `seasons` accepte `"all"` ou un tableau d'entiers (index 0-based ou numéros de saison 1-based).

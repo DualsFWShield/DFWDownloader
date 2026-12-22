@@ -271,5 +271,5 @@ const addEntries = async entries => {
   }
 
   document.body.dataset.mode = document.querySelector('form .entry') ? 'ready' : 'empty';
-  document.title = 'Download a Media from "' + (args.get('title') || 'New Tab') + '"';
+  document.title = 'DFWDownloader — ' + (args.get('title') || 'Nouvel onglet');
 };

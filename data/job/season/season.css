@@ -1,62 +1,4 @@
-/* Season Auto-Downloader Panel & Tabs */
-
-#view-tabs {
-  display: flex;
-  align-items: stretch;
-  gap: 2px;
-  padding: 4px 8px 0;
-  background: #f1f3f5;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.14);
-  z-index: 3;
-}
-
-#view-tabs button[role="tab"] {
-  height: auto;
-  padding: 6px 12px;
-  font-size: 12px;
-  font-weight: 600;
-  border: 1px solid transparent;
-  border-bottom: none;
-  border-radius: 5px 5px 0 0;
-  background: transparent;
-  box-shadow: none;
-  text-shadow: none;
-  color: #555;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-#view-tabs button[role="tab"][aria-selected="true"] {
-  background: var(--bg-light);
-  color: #111827;
-  border-color: rgba(0, 0, 0, 0.16);
-  margin-bottom: -1px;
-  padding-bottom: 7px;
-}
-
-.tab-badge {
-  background: #2563eb;
-  color: #fff;
-  border-radius: 999px;
-  font-size: 10px;
-  padding: 1px 6px;
-  font-weight: 700;
-}
-
-.tab-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #16a34a;
-  display: inline-block;
-  animation: sp-pulse 1.2s ease-in-out infinite;
-}
-
-@keyframes sp-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.45; transform: scale(0.85); }
-}
+/* DFWDownloader — Season Auto-Downloader Panel (Obsidian Studio Dark Theme) */
 
 /* View switching */
 body[data-view="media"] #season-panel {
@@ -65,7 +7,7 @@ body[data-view="media"] #season-panel {
 
 body[data-view="season"] {
   grid-template-rows: min-content 1fr min-content;
-  background-color: #f8fafc;
+  background-color: var(--bg-canvas);
 }
 
 body[data-view="season"] #progress,
@@ -81,52 +23,64 @@ body[data-view="season"]::after {
   content: none !important;
 }
 
-/* Main season panel */
+/* Main container */
 #season-panel {
   overflow: auto;
-  padding: 10px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  box-sizing: border-box;
+  gap: 12px;
 }
 
 #season-main {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
+  max-width: 1120px;
+  width: 100%;
+  margin: 0 auto;
 }
 
 .sp-notice {
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  color: #1e3a8a;
-  padding: 12px;
-  border-radius: 6px;
-  line-height: 1.4;
+  background: var(--accent-soft);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  color: var(--text-primary);
+  padding: 14px 16px;
+  border-radius: var(--radius-lg);
+  line-height: 1.5;
+  font-size: 13px;
 }
 
+/* Top source bar */
 .sp-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
 .sp-site {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 13px;
+  gap: 8px;
+}
+
+.sp-site-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
 }
 
 #sp-hostname {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  background: #e2e8f0;
-  color: #0f172a;
-  padding: 2px 7px;
-  border-radius: 4px;
+  font-family: var(--font-mono);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  padding: 4px 8px;
+  border-radius: var(--radius-md);
   font-size: 12px;
 }
 
@@ -141,61 +95,71 @@ body[data-view="season"]::after {
 .sp-manual-actions button,
 .sp-runner-actions button,
 .sp-row-actions button {
-  height: auto;
-  padding: 5px 9px;
-  border-radius: 4px;
+  padding: 5px 10px;
+  border-radius: var(--radius-md);
   font-size: 12px;
 }
 
 .sp-btn-primary {
-  background: #2563eb !important;
-  color: #fff !important;
-  border-color: #1d4ed8 !important;
-  text-shadow: none !important;
-  font-weight: 600;
+  background: var(--accent) !important;
+  color: var(--accent-fg) !important;
+  border-color: transparent !important;
+  font-weight: 600 !important;
 }
 
 .sp-btn-primary:hover:not(:disabled) {
-  background: #1d4ed8 !important;
+  background: var(--accent-hover) !important;
 }
 
 .sp-btn-danger {
-  background: #dc2626 !important;
-  color: #fff !important;
-  border-color: #b91c1c !important;
-  text-shadow: none !important;
-  font-weight: 600;
+  background: var(--err-soft) !important;
+  color: var(--err) !important;
+  border-color: rgba(251, 113, 133, 0.35) !important;
+  font-weight: 600 !important;
 }
 
+.sp-btn-danger:hover:not(:disabled) {
+  background: #e11d48 !important;
+  color: #ffffff !important;
+  border-color: transparent !important;
+}
+
+/* Cards */
 .sp-card {
-  background: #fff;
-  border: 1px solid #d1d5db;
-  border-radius: 6px;
-  padding: 9px 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .sp-card-title {
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
-  color: #1f2937;
+  color: var(--text-muted);
   text-transform: uppercase;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.06em;
 }
 
+/* Manual / CAPTCHA Banner */
 .sp-manual-banner {
-  background: #fff7ed;
-  border: 1px solid #fdba74;
-  color: #7c2d12;
-  border-radius: 6px;
-  padding: 9px 10px;
+  background: var(--warn-soft);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  color: var(--text-primary);
+  border-radius: var(--radius-lg);
+  padding: 10px 12px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
+}
+
+.sp-manual-text strong {
+  color: var(--warn);
+  margin-right: 4px;
 }
 
 .sp-manual-actions {
@@ -208,21 +172,26 @@ body[data-view="season"]::after {
 .sp-controls-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
-  gap: 6px;
+  gap: 8px;
 }
 
 .sp-control-row {
-  border: 1px solid #e5e7eb;
-  border-radius: 5px;
-  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 8px 10px;
   display: grid;
   grid-template-columns: 1fr auto;
   grid-template-areas:
     "label actions"
     "meta actions";
   align-items: center;
-  gap: 2px 8px;
-  background: #f9fafb;
+  gap: 3px 10px;
+  background: var(--bg-elevated);
+  transition: border-color 140ms ease;
+}
+
+.sp-control-row:hover {
+  border-color: var(--border-strong);
 }
 
 .sp-row-label {
@@ -232,13 +201,14 @@ body[data-view="season"]::after {
   gap: 6px;
   font-weight: 600;
   font-size: 12px;
-  color: #111827;
+  color: var(--text-primary);
 }
 
 .sp-row-meta {
   grid-area: meta;
   font-size: 11px;
-  color: #4b5563;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -250,32 +220,38 @@ body[data-view="season"]::after {
   gap: 4px;
 }
 
+.sp-row-actions button {
+  padding: 4px 8px;
+  background: var(--bg-surface);
+}
+
 .sp-pill {
   font-size: 10px;
   font-weight: 700;
   padding: 1px 6px;
   border-radius: 999px;
-  line-height: 1.4;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
 }
 
 .sp-pill-auto {
-  background: #dcfce7;
-  color: #166534;
+  background: var(--ok-soft);
+  color: var(--ok);
 }
 
 .sp-pill-manual {
-  background: #dbeafe;
-  color: #1e40af;
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .sp-pill-miss {
-  background: #e5e7eb;
-  color: #4b5563;
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text-secondary);
 }
 
 .sp-pill-warn {
-  background: #ffedd5;
-  color: #9a3412;
+  background: var(--warn-soft);
+  color: var(--warn);
 }
 
 /* Seasons selection */
@@ -297,20 +273,27 @@ body[data-view="season"]::after {
 .sp-season-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  border: 1px solid #cbd5e1;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-subtle);
   border-radius: 999px;
-  background: #f8fafc;
+  background: var(--bg-input);
+  color: var(--text-secondary);
   font-size: 12px;
   cursor: pointer;
   user-select: none;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.sp-season-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
 }
 
 .sp-season-chip:has(input:checked) {
-  background: #dbeafe;
-  border-color: #3b82f6;
-  color: #1e3a8a;
+  background: var(--accent-soft);
+  border-color: rgba(56, 189, 248, 0.5);
+  color: var(--accent-hover);
   font-weight: 600;
 }
 
@@ -319,38 +302,37 @@ body[data-view="season"]::after {
   gap: 4px;
 }
 
+/* Forms */
 .sp-form-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
 }
 
 .sp-field {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   font-size: 11px;
-  color: #374151;
+  font-weight: 500;
+  color: var(--text-secondary);
 }
 
 .sp-field input,
 .sp-field select {
-  padding: 5px 6px;
-  border-radius: 4px;
-  font-size: 12px;
-  height: auto;
-  background: #fff;
-  box-shadow: none;
+  width: 100%;
+  background: var(--bg-input);
 }
 
 .sp-preview-wrap code {
   display: block;
-  padding: 5px 6px;
-  background: #f1f5f9;
-  border: 1px solid #cbd5e1;
-  border-radius: 4px;
+  padding: 6px 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  font-family: var(--font-mono);
   font-size: 11px;
-  color: #0f172a;
+  color: var(--ok);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -359,27 +341,43 @@ body[data-view="season"]::after {
 .sp-checks {
   display: flex;
   flex-wrap: wrap;
-  gap: 14px;
+  gap: 16px;
   font-size: 12px;
+  color: var(--text-secondary);
 }
 
 .sp-checks label,
 .sp-check-inline {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   cursor: pointer;
+}
+
+.sp-checks label:hover,
+.sp-check-inline:hover {
+  color: var(--text-primary);
+}
+
+.sp-advanced {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 8px;
 }
 
 .sp-advanced summary {
   font-size: 12px;
   font-weight: 600;
-  color: #374151;
+  color: var(--text-secondary);
   cursor: pointer;
+  user-select: none;
+}
+
+.sp-advanced summary:hover {
+  color: var(--text-primary);
 }
 
 .sp-advanced-grid {
-  margin-top: 8px;
+  margin-top: 10px;
 }
 
 /* Runner & Progress */
@@ -387,35 +385,61 @@ body[data-view="season"]::after {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
 }
 
 .sp-status-text {
   margin-left: auto;
   font-size: 12px;
-  color: #374151;
-  font-weight: 600;
+  color: var(--text-secondary);
+  font-weight: 500;
 }
 
 .sp-progress-group {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 
 .sp-progress-label {
   display: flex;
   justify-content: space-between;
+  gap: 8px;
   font-size: 11px;
-  color: #4b5563;
+  color: var(--text-secondary);
 }
 
 .sp-progress-group progress {
   width: 100%;
-  height: 8px;
+  height: 6px;
   border: none;
-  border-radius: 4px;
+  border-radius: 999px;
   overflow: hidden;
+  appearance: none;
+  background: #1d2432;
+}
+
+.sp-progress-group progress::-webkit-progress-bar {
+  background: #1d2432;
+  border-radius: 999px;
+}
+
+#sp-global-progress::-webkit-progress-value {
+  background: var(--ok);
+  border-radius: 999px;
+}
+
+#sp-global-progress::-moz-progress-bar {
+  background: var(--ok);
+}
+
+#sp-ep-progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: 999px;
+}
+
+#sp-ep-progress::-moz-progress-bar {
+  background: var(--accent);
 }
 
 /* Episode Log */
@@ -429,7 +453,7 @@ body[data-view="season"]::after {
   list-style: none;
   margin: 0;
   padding: 0;
-  max-height: 180px;
+  max-height: 200px;
   overflow: auto;
   display: flex;
   flex-direction: column;
@@ -438,25 +462,68 @@ body[data-view="season"]::after {
 
 .sp-log li {
   display: grid;
-  grid-template-columns: 20px 1fr auto;
-  gap: 6px;
+  grid-template-columns: 18px 1fr auto;
+  gap: 8px;
   align-items: center;
-  padding: 4px 6px;
-  border-radius: 4px;
-  background: #f9fafb;
+  padding: 6px 9px;
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--text-muted);
   font-size: 12px;
-  border-left: 3px solid #cbd5e1;
+  color: var(--text-primary);
 }
 
-.sp-log li.status-done { border-left-color: #16a34a; background: #f0fdf4; }
-.sp-log li.status-skipped { border-left-color: #64748b; background: #f1f5f9; }
-.sp-log li.status-error { border-left-color: #dc2626; background: #fef2f2; }
-.sp-log li.status-manual { border-left-color: #ea580c; background: #fff7ed; }
-.sp-log li.status-downloading { border-left-color: #2563eb; background: #eff6ff; }
-.sp-log li.status-info { border-left-color: #6366f1; background: #eef2ff; font-weight: 600; }
+.sp-log li.status-done {
+  border-left-color: var(--ok);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.sp-log li.status-skipped {
+  border-left-color: #64748b;
+  color: var(--text-secondary);
+}
+
+.sp-log li.status-error {
+  border-left-color: var(--err);
+  background: rgba(244, 63, 94, 0.09);
+}
+
+.sp-log li.status-manual {
+  border-left-color: var(--warn);
+  background: rgba(245, 158, 11, 0.09);
+}
+
+.sp-log li.status-downloading {
+  border-left-color: var(--accent);
+  background: rgba(56, 189, 248, 0.09);
+}
+
+.sp-log li.status-info {
+  border-left-color: #60a5fa;
+  background: rgba(96, 165, 250, 0.08);
+  font-weight: 600;
+}
 
 .sp-log-detail {
-  color: #4b5563;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  #season-panel {
+    padding: 8px 10px;
+  }
+
+  .sp-controls-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .sp-status-text {
+    margin-left: 0;
+    width: 100%;
+  }
 }

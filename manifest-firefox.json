@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "version": "0.6.2",
-  "name": "Live Stream Downloader",
+  "name": "DFWDownloader",
   "description": "__MSG_description__",
   "default_locale": "en",
   "permissions": [
@@ -16,7 +16,7 @@
   "host_permissions": [
     "*://*/*"
   ],
-  "homepage_url": "https://webextension.org/listing/hls-downloader.html",
+  "homepage_url": "https://github.com/DualsFWShield/DFWDownloader",
   "background": {
     "scripts": [
       "network/core.js",
@@ -40,7 +40,7 @@
     "512": "data/icons/512.png"
   },
   "action": {
-    "default_title": "Download HLS Streams"
+    "default_title": "DFWDownloader — Télécharger flux & saisons"
   },
   "browser_specific_settings": {
     "gecko": {

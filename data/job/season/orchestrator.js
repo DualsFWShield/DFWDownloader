@@ -50,20 +50,34 @@
     return Number.isFinite(n) && n >= 0 ? n : fallback;
   };
 
+  const DEFAULT_FILENAME_TEMPLATE = '{series.dot}.s{s}.e{e}';
+
+  const toDotName = str => {
+    return String(str || '')
+      .replace(/['’\s\\/:*?"<>|\0]+/g, '.')
+      .replace(/\.{2,}/g, '.')
+      .replace(/^\.+|\.+$/g, '') || 'Serie';
+  };
+
   const formatEpisodeFilename = (template, info = {}) => {
-    const series = info.series || 'Serie';
+    const rawSeries = String(info.series || 'Serie').trim();
+    const dotSeries = toDotName(rawSeries);
     const seasonNum = Number.isFinite(info.seasonNum) ? info.seasonNum : 1;
     const episodeNum = Number.isFinite(info.episodeNum) ? info.episodeNum : 1;
     const pad2 = n => String(n).padStart(2, '0');
-    const raw = String(template || '{series} - S{S}E{E}')
-      .replaceAll('{series}', series)
+    const tpl = String(template || DEFAULT_FILENAME_TEMPLATE);
+    const isDotTemplate = !tpl.includes(' ') && tpl.includes('.');
+    const seriesValue = isDotTemplate ? dotSeries : rawSeries;
+    const raw = tpl
+      .replaceAll('{series.dot}', dotSeries)
+      .replaceAll('{series}', seriesValue)
       .replaceAll('{S}', pad2(seasonNum))
       .replaceAll('{E}', pad2(episodeNum))
       .replaceAll('{s}', String(seasonNum))
       .replaceAll('{e}', String(episodeNum))
       .replaceAll('{season}', info.seasonLabel || `Saison ${seasonNum}`)
       .replaceAll('{episode}', info.episodeLabel || `Episode ${episodeNum}`)
-      .replaceAll('{title}', info.title || series);
+      .replaceAll('{title}', info.title || rawSeries);
     return sanitizeSegment(raw);
   };
 
@@ -205,6 +219,8 @@
   };
 
   const SeasonUtils = {
+    DEFAULT_FILENAME_TEMPLATE,
+    toDotName,
     sanitizeSegment,
     extractNumber,
     formatEpisodeFilename,
@@ -501,6 +517,109 @@
     async readLiveState(tabId, selectors) {
       const res = await this.runInTab(tabId, 'readState', selectors, {allFrames: false});
       return res[0]?.result || null;
+    }
+
+    async readLiveStateWithRetry(tabId, selectors, {retries = 6, delayMs = 600, signal = null} = {}) {
+      for (let attempt = 1; attempt <= retries; attempt += 1) {
+        if (signal?.aborted) {
+          throw signal.reason || Error('ABORTED');
+        }
+        try {
+          const tab = await chrome.tabs.get(tabId);
+          if (tab?.status === 'loading') {
+            await this.waitForTabComplete(tabId, 15000, signal);
+          }
+        }
+        catch (e) {
+          // Tab may be gone
+          if (attempt === retries) {
+            return null;
+          }
+        }
+        const st = await this.readLiveState(tabId, selectors);
+        if (st) {
+          return st;
+        }
+        if (attempt < retries) {
+          await sleep(delayMs, signal);
+        }
+      }
+      return null;
+    }
+
+    beginPageTransition(tabId, prevUrl, prevPlayerSig) {
+      let sawLoading = false;
+      let completedAfterLoading = false;
+      let disposed = false;
+
+      const onUpdated = (id, info) => {
+        if (id !== tabId) {
+          return;
+        }
+        if (info.status === 'loading') {
+          sawLoading = true;
+        }
+        else if (info.status === 'complete' && sawLoading) {
+          completedAfterLoading = true;
+        }
+      };
+      chrome.tabs.onUpdated.addListener(onUpdated);
+
+      const dispose = () => {
+        if (!disposed) {
+          disposed = true;
+          chrome.tabs.onUpdated.removeListener(onUpdated);
+        }
+      };
+
+      const wait = async ({timeoutMs = 12000, expectNavigation = false, signal = null} = {}) => {
+        const start = Date.now();
+        try {
+          while (Date.now() - start < timeoutMs) {
+            if (signal?.aborted) {
+              throw signal.reason || Error('ABORTED');
+            }
+            if (completedAfterLoading) {
+              await sleep(700, signal);
+              return {transitioned: true, reason: 'navigation'};
+            }
+            try {
+              const tab = await chrome.tabs.get(tabId);
+              if (tab.url && tab.url !== prevUrl) {
+                if (tab.status === 'complete') {
+                  await sleep(700, signal);
+                  return {transitioned: true, reason: 'url-change'};
+                }
+                sawLoading = true;
+              }
+              else if (sawLoading && tab.status === 'complete' && Date.now() - start >= 600) {
+                await sleep(700, signal);
+                return {transitioned: true, reason: 'reload'};
+              }
+              else if (!sawLoading && !expectNavigation && Date.now() - start >= 1200) {
+                const st = await this.readLiveState(tabId, {});
+                if (st?.domSignature && st.domSignature !== prevPlayerSig) {
+                  await sleep(450, signal);
+                  return {transitioned: true, reason: 'spa'};
+                }
+              }
+            }
+            catch (e) {}
+            await sleep(250, signal);
+          }
+          // If navigation started right before timeout, wait for completion before returning
+          if (sawLoading) {
+            await this.waitForTabComplete(tabId, 10000, signal);
+            return {transitioned: true, reason: 'late-navigation'};
+          }
+          return {transitioned: false, reason: 'timeout'};
+        }
+        finally {
+          dispose();
+        }
+      };
+
+      return {wait, dispose};
     }
 
     async detectCaptchaAllFrames(tabId) {
@@ -849,7 +968,7 @@
         endEpisodeIndex = null,
         maxEpisodes = 0,
         seriesTitle = 'Serie',
-        filenameTemplate = '{series} - S{S}E{E}',
+        filenameTemplate = DEFAULT_FILENAME_TEMPLATE,
         useSubfolders = true,
         skipExisting = true,
         closePopups = true,
@@ -891,31 +1010,73 @@
             text: `=== ${seasonInfo.text || `Saison ${seasonNum}`} ===`
           });
 
-          let state = await this.readLiveState(tabId, selectors);
+          let state = await this.readLiveStateWithRetry(tabId, selectors, {signal: this.runController.signal});
           if (!state) {
             throw Error('Impossible de lire la page source (onglet fermé ou restreint).');
           }
 
-          // Switch season if needed
+          const resolveUrl = (raw, base) => {
+            if (!raw) {
+              return '';
+            }
+            try {
+              return new URL(raw, base).href;
+            }
+            catch (e) {
+              return '';
+            }
+          };
+
+          // Switch season if needed (arm listener BEFORE clicking to avoid race condition)
           if (selectedSeasons.length > 0 && seasonInfo.hasControl && state.currentSeasonIndex !== seasonInfo.index) {
             this.emit('status', {text: `Changement vers ${seasonInfo.text}...`});
             const prevUrl = state.href;
             const prevSig = state.domSignature;
-            const navRes = await this.runInTab(tabId, 'selectSeason', {
-              seasonDescriptor: selectors.season,
-              seasonIndex: seasonInfo.index,
-              episodeDescriptor: selectors.episode,
-              goDescriptor: selectors.go,
-              targetEpisodeIndex: isFirstSelectedSeason ? startEpisodeIndex : 0
-            }, {allFrames: false});
-            const info = navRes[0]?.result;
-            const transitioned = await this.waitForPageTransition(tabId, prevUrl, prevSig, 10000, this.runController.signal);
-            if (!transitioned && info?.optionUrlHint) {
-              const nextUrl = new URL(info.optionUrlHint, prevUrl).href;
-              await chrome.tabs.update(tabId, {url: nextUrl});
+            const transition = this.beginPageTransition(tabId, prevUrl, prevSig);
+            let info = null;
+            let tr = {transitioned: false};
+            try {
+              const navRes = await this.runInTab(tabId, 'selectSeason', {
+                seasonDescriptor: selectors.season,
+                seasonIndex: seasonInfo.index,
+                episodeDescriptor: selectors.episode,
+                goDescriptor: selectors.go,
+                targetEpisodeIndex: isFirstSelectedSeason ? startEpisodeIndex : 0
+              }, {allFrames: false});
+              info = navRes[0]?.result;
+              const hintUrl = resolveUrl(info?.optionUrlHint, prevUrl);
+              const expectNavigation = Boolean(info?.usedGo || (hintUrl && hintUrl !== prevUrl));
+              tr = await transition.wait({
+                timeoutMs: expectNavigation ? 6000 : 10000,
+                expectNavigation,
+                signal: this.runController.signal
+              });
+            }
+            finally {
+              transition.dispose();
+            }
+
+            const hintUrl = resolveUrl(info?.optionUrlHint, prevUrl);
+            if (!tr.transitioned && hintUrl && hintUrl !== prevUrl) {
+              await chrome.tabs.update(tabId, {url: hintUrl});
               await this.waitForTabComplete(tabId, 15000, this.runController.signal);
             }
-            state = await this.readLiveState(tabId, selectors);
+
+            state = await this.readLiveStateWithRetry(tabId, selectors, {signal: this.runController.signal});
+            // Safety fallback: if page still reports previous season and we have a direct URL, navigate directly
+            if (state && state.currentSeasonIndex !== seasonInfo.index && hintUrl && hintUrl !== state.href) {
+              await chrome.tabs.update(tabId, {url: hintUrl});
+              await this.waitForTabComplete(tabId, 15000, this.runController.signal);
+              state = await this.readLiveStateWithRetry(tabId, selectors, {signal: this.runController.signal});
+            }
+            if (!state) {
+              this.emit('log', {level: 'warn', text: `Impossible de lire ${seasonInfo.text} après chargement.`});
+              continue;
+            }
+            this.emit('log', {
+              level: 'info',
+              text: `${seasonInfo.text} chargée (${state.episodes?.length || 0} épisode(s) détecté(s)).`
+            });
           }
 
           // Jump to start episode if first selected season and requested
@@ -923,19 +1084,33 @@
             this.emit('status', {text: `Navigation vers l'épisode ${startEpisodeIndex + 1}...`});
             const prevUrl = state.href;
             const prevSig = state.domSignature;
-            const epRes = await this.runInTab(tabId, 'selectEpisode', {
-              episodeDescriptor: selectors.episode,
-              episodeIndex: startEpisodeIndex,
-              goDescriptor: selectors.go
-            }, {allFrames: false});
-            const info = epRes[0]?.result;
-            const transitioned = await this.waitForPageTransition(tabId, prevUrl, prevSig, 10000, this.runController.signal);
-            if (!transitioned && info?.optionUrlHint) {
-              const nextUrl = new URL(info.optionUrlHint, prevUrl).href;
-              await chrome.tabs.update(tabId, {url: nextUrl});
+            const transition = this.beginPageTransition(tabId, prevUrl, prevSig);
+            let info = null;
+            let tr = {transitioned: false};
+            try {
+              const epRes = await this.runInTab(tabId, 'selectEpisode', {
+                episodeDescriptor: selectors.episode,
+                episodeIndex: startEpisodeIndex,
+                goDescriptor: selectors.go
+              }, {allFrames: false});
+              info = epRes[0]?.result;
+              const hintUrl = resolveUrl(info?.optionUrlHint, prevUrl);
+              const expectNavigation = Boolean(info?.usedGo || (hintUrl && hintUrl !== prevUrl));
+              tr = await transition.wait({
+                timeoutMs: expectNavigation ? 6000 : 10000,
+                expectNavigation,
+                signal: this.runController.signal
+              });
+            }
+            finally {
+              transition.dispose();
+            }
+            const hintUrl = resolveUrl(info?.optionUrlHint, prevUrl);
+            if (!tr.transitioned && hintUrl && hintUrl !== prevUrl) {
+              await chrome.tabs.update(tabId, {url: hintUrl});
               await this.waitForTabComplete(tabId, 15000, this.runController.signal);
             }
-            state = await this.readLiveState(tabId, selectors);
+            state = await this.readLiveStateWithRetry(tabId, selectors, {signal: this.runController.signal});
           }
 
           const visitedKeys = new Set();
@@ -944,8 +1119,9 @@
           while (!this.aborted) {
             await this.waitIfPaused();
 
-            state = await this.readLiveState(tabId, selectors);
+            state = await this.readLiveStateWithRetry(tabId, selectors, {signal: this.runController.signal});
             if (!state) {
+              this.emit('log', {level: 'warn', text: `Impossible de lire la page (${seasonInfo.text}) — arrêt de la saison.`});
               break;
             }
 
@@ -953,6 +1129,7 @@
             const currentEpObj = state.episodes?.[currentEpIdx];
             const epKey = `${seasonInfo.index}|${currentEpIdx}|${state.href}`;
             if (visitedKeys.has(epKey)) {
+              this.emit('log', {level: 'warn', text: `Épisode déjà visité (${state.href}) — fin de ${seasonInfo.text}.`});
               break;
             }
             visitedKeys.add(epKey);
@@ -1075,8 +1252,9 @@
             }
 
             // Advance to next episode
-            const preAdvance = await this.readLiveState(tabId, selectors);
+            const preAdvance = await this.readLiveStateWithRetry(tabId, selectors, {signal: this.runController.signal});
             if (!preAdvance) {
+              this.emit('log', {level: 'warn', text: `Impossible de lire l’état avant passage à l’épisode suivant.`});
               break;
             }
             const canNextBtn = Boolean(preAdvance.nextEnabled);
@@ -1099,23 +1277,56 @@
 
             if (canNextBtn) {
               this.emit('status', {text: 'Passage à l’épisode suivant...'});
-              const nextRes = await this.runInTab(tabId, 'clickNext', {nextDescriptor: selectors.next}, {allFrames: false});
-              if (nextRes[0]?.result?.clicked) {
-                transitioned = await this.waitForPageTransition(tabId, prevUrl, prevSig, 12000, this.runController.signal);
+              const transition = this.beginPageTransition(tabId, prevUrl, prevSig);
+              let nextHref = '';
+              try {
+                const nextRes = await this.runInTab(tabId, 'clickNext', {nextDescriptor: selectors.next}, {allFrames: false});
+                const nInfo = nextRes[0]?.result;
+                nextHref = resolveUrl(nInfo?.href, prevUrl);
+                if (nInfo?.clicked) {
+                  const expectNavigation = Boolean(nextHref && nextHref !== prevUrl);
+                  const tr = await transition.wait({
+                    timeoutMs: expectNavigation ? 6000 : 12000,
+                    expectNavigation,
+                    signal: this.runController.signal
+                  });
+                  transitioned = tr.transitioned;
+                }
+              }
+              finally {
+                transition.dispose();
+              }
+              if (!transitioned && nextHref && nextHref !== prevUrl) {
+                await chrome.tabs.update(tabId, {url: nextHref});
+                await this.waitForTabComplete(tabId, 15000, this.runController.signal);
+                transitioned = true;
               }
             }
             if (!transitioned && hasNextOption) {
               const targetIdx = preAdvance.currentEpisodeIndex + 1;
-              const epRes = await this.runInTab(tabId, 'selectEpisode', {
-                episodeDescriptor: selectors.episode,
-                episodeIndex: targetIdx,
-                goDescriptor: selectors.go
-              }, {allFrames: false});
-              const info = epRes[0]?.result;
-              transitioned = await this.waitForPageTransition(tabId, prevUrl, prevSig, 12000, this.runController.signal);
-              if (!transitioned && info?.optionUrlHint) {
-                const nextUrl = new URL(info.optionUrlHint, prevUrl).href;
-                await chrome.tabs.update(tabId, {url: nextUrl});
+              const transition = this.beginPageTransition(tabId, prevUrl, prevSig);
+              let hintUrl = '';
+              try {
+                const epRes = await this.runInTab(tabId, 'selectEpisode', {
+                  episodeDescriptor: selectors.episode,
+                  episodeIndex: targetIdx,
+                  goDescriptor: selectors.go
+                }, {allFrames: false});
+                const info = epRes[0]?.result;
+                hintUrl = resolveUrl(info?.optionUrlHint, prevUrl);
+                const expectNavigation = Boolean(info?.usedGo || (hintUrl && hintUrl !== prevUrl));
+                const tr = await transition.wait({
+                  timeoutMs: expectNavigation ? 6000 : 12000,
+                  expectNavigation,
+                  signal: this.runController.signal
+                });
+                transitioned = tr.transitioned;
+              }
+              finally {
+                transition.dispose();
+              }
+              if (!transitioned && hintUrl && hintUrl !== prevUrl) {
+                await chrome.tabs.update(tabId, {url: hintUrl});
                 await this.waitForTabComplete(tabId, 15000, this.runController.signal);
                 transitioned = true;
               }

@@ -51,8 +51,20 @@ const ffManifest = JSON.parse(fs.readFileSync(path.join(rootDir, 'manifest-firef
 
 assert.equal(chromeManifest.manifest_version, 3, 'Chrome manifest_version must be 3');
 assert.equal(ffManifest.manifest_version, 3, 'Firefox manifest_version must be 3');
+assert.equal(chromeManifest.name, 'DFWDownloader', 'Chrome manifest name must be DFWDownloader');
+assert.equal(ffManifest.name, 'DFWDownloader', 'Firefox manifest name must be DFWDownloader');
 assert.equal(chromeManifest.version, ffManifest.version, 'Chrome and Firefox manifest versions must match');
 assert.ok(fs.existsSync(path.join(rootDir, chromeManifest.background.service_worker)), 'Missing Chrome service_worker');
+
+const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+for (const [label, manifest] of [['chrome', chromeManifest], ['firefox', ffManifest]]) {
+  for (const [sz, iconRel] of Object.entries(manifest.icons || {})) {
+    const iconPath = path.join(rootDir, iconRel);
+    assert.ok(fs.existsSync(iconPath), `Missing ${label} ${sz}px icon: ${iconRel}`);
+    const head = fs.readFileSync(iconPath).subarray(0, 8);
+    assert.ok(head.equals(PNG_MAGIC), `Invalid PNG signature for ${iconRel}`);
+  }
+}
 
 for (const script of ffManifest.background.scripts) {
   assert.ok(fs.existsSync(path.join(rootDir, script)), `Missing Firefox background script: ${script}`);
@@ -158,6 +170,31 @@ assert.equal(
     episodeNum: 19
   }),
   "L'Attaque des Titans_ Part_2_ - S01E19"
+);
+assert.equal(SeasonUtils.DEFAULT_FILENAME_TEMPLATE, '{series.dot}.s{s}.e{e}');
+assert.equal(
+  SeasonUtils.formatEpisodeFilename(SeasonUtils.DEFAULT_FILENAME_TEMPLATE, {
+    series: 'Dexter Resurection',
+    seasonNum: 2,
+    episodeNum: 10
+  }),
+  'Dexter.Resurection.s2.e10'
+);
+assert.equal(
+  SeasonUtils.formatEpisodeFilename('{series.dot}.s{s}.e{e}', {
+    series: 'Dexter: Resurrection',
+    seasonNum: 2,
+    episodeNum: 10
+  }),
+  'Dexter.Resurrection.s2.e10'
+);
+assert.equal(
+  SeasonUtils.formatEpisodeFilename('{series}.s{s}.e{e}', {
+    series: "L'Attaque des Titans",
+    seasonNum: 1,
+    episodeNum: 1
+  }),
+  'L.Attaque.des.Titans.s1.e1'
 );
 
 // 5. Mock DOM heuristics test for page-agent.js (filmoflixi.best-like structure)
@@ -304,7 +341,9 @@ class MockEl {
         else if (sel === 'iframe' && c.tagName === 'IFRAME') out.push(c);
         else if (sel === 'video' && c.tagName === 'VIDEO') out.push(c);
         else if (sel === 'button, input[type="submit"], input[type="button"]' && c.tagName === 'BUTTON') out.push(c);
-        else if (sel.includes('ctrl-net') && (c.classList.contains('ctrl-net') || c.tagName === 'A')) out.push(c);
+        else if (sel.includes('ctrl-net') && !sel.includes(':has(') && (c.classList.contains('ctrl-net') || c.tagName === 'A')) out.push(c);
+        else if (sel === 'a:has(.ctrl-net)' && c.tagName === 'A' && c.querySelectorAll('.ctrl-net').length > 0) out.push(c);
+        else if (sel === '.ctrl-net' && c.classList.contains('ctrl-net')) out.push(c);
         else if (sel === 'ul.player-list > li > div.lien-bis' && c.classList.contains('lien-bis')) out.push(c);
         else if (sel === '#click_me' && c.id === 'click_me') out.push(c);
         else if (sel === '#xf-captcha-visible' && c.id === 'xf-captcha-visible') out.push(c);
@@ -425,6 +464,29 @@ const stateAfterSwitch = domWindow.__dfwSeasonAgent.readState({
   episode: {selector: '#nav-episode-1', mode: 'select', dynamicVisibleSelector: detected.episode.dynamicVisibleSelector}
 });
 assert.equal(stateAfterSwitch.episodes[0].value, '/serie/8003/2-saison/1-episode.html');
+
+// Regression: domSignature must NOT change when only dropdown selectedIndex changes
+const sigBeforeDropdown = domWindow.__dfwSeasonAgent.readState({
+  season: {selector: '#nav-season-select', mode: 'select', source: 'manual'}
+}).domSignature;
+seasonSelect.selectedIndex = 1;
+const sigAfterDropdown = domWindow.__dfwSeasonAgent.readState({
+  season: {selector: '#nav-season-select', mode: 'select', source: 'manual'}
+}).domSignature;
+assert.equal(sigBeforeDropdown, sigAfterDropdown, 'Changing dropdown selectedIndex must not fake a page transition');
+seasonSelect.selectedIndex = 0;
+
+// Regression: on Episode 2+, "Épisode précédent" becomes the first <a> inside .full-ser-ctrl;
+// readState with an auto-detected Ep1 selector MUST still pick "Épisode suivant".
+const prevInnerActive = new MockEl({tagName: 'DIV', className: 'ctrl-prev yes-active', textContent: 'Épisode précédent'});
+const prevLink = new MockEl({tagName: 'A', attrs: {href: '/serie/8003/1-saison/1-episode.html'}, children: [prevInnerActive]});
+nextLink.attrs.href = '/serie/8003/1-saison/3-episode.html';
+ctrlRow.children = [prevLink, formEl, nextLink];
+prevLink.parentElement = ctrlRow;
+const ep2State = domWindow.__dfwSeasonAgent.readState({
+  next: {selector: 'div.full-ser-ctrl.fx-row > a', mode: 'button', source: 'auto'}
+});
+assert.equal(ep2State.nextHref, '/serie/8003/1-saison/3-episode.html', 'Must pick Épisode suivant, never Épisode précédent');
 
 console.log('Season Pilot logic tests OK');
 

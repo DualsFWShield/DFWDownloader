@@ -406,7 +406,9 @@
         els.seriesTitle.value = inspected.seriesTitle || '';
         els.seriesTitle.dataset.auto = 'true';
       }
-      if (inspected.savedProfile?.filenameTemplate && !els.filenameTemplate.dataset.dirty) {
+      if (inspected.savedProfile?.filenameTemplate &&
+        inspected.savedProfile.filenameTemplate !== '{series} - S{S}E{E}' &&
+        !els.filenameTemplate.dataset.dirty) {
         els.filenameTemplate.value = inspected.savedProfile.filenameTemplate;
       }
       if (typeof inspected.currentEpisodeIndex === 'number') {
@@ -660,7 +662,7 @@
     }).sort((a, b) => a.index - b.index);
 
     const seriesTitle = els.seriesTitle.value.trim() || inspected?.seriesTitle || 'Serie';
-    const filenameTemplate = els.filenameTemplate.value.trim() || '{series} - S{S}E{E}';
+    const filenameTemplate = els.filenameTemplate.value.trim() || SeasonUtils.DEFAULT_FILENAME_TEMPLATE || '{series.dot}.s{s}.e{e}';
 
     if (inspected?.hostname) {
       await orchestrator.saveProfile(inspected.hostname, {

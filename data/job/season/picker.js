@@ -74,13 +74,13 @@
       'top:0',
       'width:0',
       'height:0',
-      'border:3px solid #2563eb',
-      'background:rgba(37,99,235,0.18)',
-      'border-radius:4px',
+      'border:2px solid #38bdf8',
+      'background:rgba(56,189,248,0.18)',
+      'border-radius:6px',
       'pointer-events:none',
       'box-sizing:border-box',
       'display:none',
-      'box-shadow:0 0 0 1px rgba(255,255,255,0.85)'
+      'box-shadow:0 0 0 1px rgba(11,13,17,0.85), 0 0 16px rgba(56,189,248,0.35)'
     ].join(';');
 
     const tip = document.createElement('div');
@@ -88,11 +88,12 @@
       'position:fixed',
       'left:0',
       'top:0',
-      'background:#0f172a',
-      'color:#f8fafc',
-      'font:12px/1.3 system-ui,-apple-system,sans-serif',
-      'padding:3px 7px',
-      'border-radius:4px',
+      'background:#0b0d11',
+      'color:#f1f5f9',
+      'font:12px/1.3 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace',
+      'padding:4px 8px',
+      'border-radius:6px',
+      'border:1px solid rgba(56,189,248,0.35)',
       'pointer-events:none',
       'white-space:nowrap',
       'max-width:340px',
@@ -113,8 +114,8 @@
         'top:14px',
         'left:50%',
         'transform:translateX(-50%)',
-        'background:#0f172a',
-        'color:#ffffff',
+        'background:#0b0d11',
+        'color:#f1f5f9',
         'font:600 13px/1.3 system-ui,-apple-system,sans-serif',
         'padding:9px 14px',
         'border-radius:999px',
@@ -122,8 +123,8 @@
         'align-items:center',
         'gap:10px',
         'pointer-events:auto',
-        'box-shadow:0 8px 24px rgba(0,0,0,0.38)',
-        'border:1px solid rgba(255,255,255,0.18)'
+        'box-shadow:0 12px 32px rgba(0,0,0,0.5)',
+        'border:1px solid rgba(56,189,248,0.45)'
       ].join(';');
 
       const label = document.createElement('span');
@@ -133,7 +134,7 @@
       cancelBtn.type = 'button';
       cancelBtn.textContent = 'Annuler';
       cancelBtn.style.cssText = [
-        'background:#ef4444',
+        'background:#f43f5e',
         'color:#fff',
         'border:none',
         'border-radius:999px',

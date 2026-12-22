@@ -1,5 +1,5 @@
 /**
-    Season Pilot - Background monitor & popup guard for Live Stream Downloader
+    Season Pilot - Background monitor & popup guard for DFWDownloader
     License: MIT
 */
 
@@ -206,7 +206,7 @@
       }
       once.done = true;
       chrome.contextMenus.create({
-        title: 'Auto-Download Season / Series',
+        title: 'DFWDownloader — Télécharger une saison',
         id: 'season-downloader',
         contexts: ['action'],
         documentUrlPatterns: ['*://*/*']
