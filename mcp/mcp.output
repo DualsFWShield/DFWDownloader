@@ -1,11 +1,43 @@
 {
   "jsonrpc": "2.0",
   "id": 1,
-  "result": [{
-    "cmd": "media-detected",
-    "value": {
-      "url": "https://www.w3schools.com/html/mov_bbb.mp4",
-      "initiator": "https://www.w3schools.com/html/html5_video.asp"
+  "result": [
+    {
+      "cmd": "media-detected",
+      "value": {
+        "url": "https://www.w3schools.com/html/mov_bbb.mp4",
+        "initiator": "https://www.w3schools.com/html/html5_video.asp"
+      }
+    },
+    {
+      "cmd": "season-inspected",
+      "value": {
+        "tabId": 42,
+        "hostname": "example-streaming.test",
+        "seriesTitle": "Example Series",
+        "selectors": {
+          "season": { "selector": "#nav-season-select", "mode": "select", "source": "auto" },
+          "episode": { "selector": "#nav-episode-1", "mode": "select", "source": "auto" },
+          "next": { "selector": "a > div.ctrl-net", "mode": "button", "source": "auto" }
+        },
+        "seasons": [{ "index": 0, "value": "1", "text": "Saison 1", "selected": true }],
+        "currentSeasonIndex": 0,
+        "episodes": [{ "index": 0, "value": "/1-episode.html", "text": "Episode 1", "selected": true }],
+        "currentEpisodeIndex": 0,
+        "mirrors": [{ "index": 0, "text": "Lien 1 : voe", "hostKey": "voe" }],
+        "hasVideo": false,
+        "hasPlayerIframe": false,
+        "captcha": { "detected": false, "reason": "" }
+      }
+    },
+    {
+      "cmd": "season-opened",
+      "value": {
+        "tabId": 42,
+        "windowId": 7,
+        "hostname": "example-streaming.test",
+        "note": "Season panel opened. User gesture is required in the window to pick the output directory and start downloading."
+      }
     }
-  }]
+  ]
 }

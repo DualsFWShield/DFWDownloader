@@ -80,6 +80,7 @@
   let inspectedOnce = false;
   let activePickerRole = null;
   let jobWindowId = null;
+  let pendingPreset = null;
   const logRows = new Map();
 
   const stopBeforeUnload = e => {
@@ -413,13 +414,73 @@
       }
       renderControls();
       renderSeasons();
-      els.statusText.textContent = inspected.captcha?.detected ?
-        'Anti-bot visible sur la page (à valider manuellement).' :
-        'Prêt.';
+      if (pendingPreset) {
+        applyPreset(pendingPreset);
+        pendingPreset = null;
+      }
+      else {
+        els.statusText.textContent = inspected.captcha?.detected ?
+          'Anti-bot visible sur la page (à valider manuellement).' :
+          'Prêt.';
+      }
     }
     finally {
       els.btnAutoDetect.disabled = false;
     }
+  };
+
+  const applyPreset = preset => {
+    if (!preset || typeof preset !== 'object') {
+      return;
+    }
+    if (typeof preset.seriesTitle === 'string' && preset.seriesTitle.trim()) {
+      els.seriesTitle.value = preset.seriesTitle.trim();
+      els.seriesTitle.dataset.auto = 'false';
+    }
+    if (typeof preset.filenameTemplate === 'string' && preset.filenameTemplate.trim()) {
+      els.filenameTemplate.value = preset.filenameTemplate.trim();
+      els.filenameTemplate.dataset.dirty = 'true';
+    }
+    if (Number.isFinite(preset.startEpisode) && preset.startEpisode >= 1) {
+      els.startEp.value = String(Math.floor(preset.startEpisode));
+    }
+    if (Number.isFinite(preset.endEpisode) && preset.endEpisode >= 0) {
+      els.endEp.value = String(Math.floor(preset.endEpisode));
+    }
+    if (Number.isFinite(preset.maxEpisodes) && preset.maxEpisodes >= 0) {
+      els.maxEps.value = String(Math.floor(preset.maxEpisodes));
+    }
+    if (preset.quality === 'highest' || preset.quality === 'lowest') {
+      els.quality.value = preset.quality;
+    }
+    if (typeof preset.useSubfolders === 'boolean' && !els.subfolders.disabled) {
+      els.subfolders.checked = preset.useSubfolders;
+    }
+    if (typeof preset.skipExisting === 'boolean') {
+      els.skipExisting.checked = preset.skipExisting;
+    }
+    if (typeof preset.closePopups === 'boolean') {
+      els.closePopups.checked = preset.closePopups;
+    }
+    if (typeof preset.mirrorFallback === 'boolean') {
+      els.mirrorFallback.checked = preset.mirrorFallback;
+    }
+    if (preset.seasons === 'all') {
+      for (const cb of els.seasonList.querySelectorAll('input[type="checkbox"]')) {
+        cb.checked = true;
+      }
+    }
+    else if (Array.isArray(preset.seasons) && preset.seasons.length) {
+      const wanted = new Set(preset.seasons.map(v => Number(v)));
+      for (const cb of els.seasonList.querySelectorAll('input[type="checkbox"]')) {
+        const idx = Number(cb.value);
+        const seasonObj = inspected?.seasons?.[idx];
+        const seasonNum = SeasonUtils.extractNumber(seasonObj?.text, idx + 1);
+        cb.checked = wanted.has(idx) || wanted.has(seasonNum);
+      }
+    }
+    updateFilenamePreview();
+    els.statusText.textContent = 'Préréglages MCP appliqués — cliquez sur « Choisir dossier & Démarrer ».';
   };
 
   const stopPickerAllFrames = async () => {
@@ -649,8 +710,27 @@
   els.subfolders.addEventListener('change', () => chrome.storage.local.set({'season-subfolders': els.subfolders.checked}));
   els.skipExisting.addEventListener('change', () => chrome.storage.local.set({'season-skip-existing': els.skipExisting.checked}));
 
-  // Auto-open Season tab when requested via ?view=season
+  // Auto-open Season tab when requested via ?view=season (and load optional MCP preset)
   if (args.get('view') === 'season') {
-    setView('season');
+    if (args.get('preset') === 'true' && tabId) {
+      chrome.runtime.sendMessage({
+        method: 'get-season-preset',
+        tabId
+      }, preset => {
+        if (chrome.runtime.lastError) {
+          setView('season');
+          return;
+        }
+        pendingPreset = preset || null;
+        if (inspected && pendingPreset) {
+          applyPreset(pendingPreset);
+          pendingPreset = null;
+        }
+        setView('season');
+      });
+    }
+    else {
+      setView('season');
+    }
   }
 }

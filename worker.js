@@ -342,6 +342,8 @@ chrome.runtime.onMessageExternal.addListener((request, sender, response) => {
   }
   else {
     response({
+      type: 'error',
+      message: 'unknown-request',
       error: 'unknown-request'
     });
   }
@@ -376,6 +378,9 @@ chrome.runtime.onConnectExternal.addListener(eport => {
       };
       try {
         const tab = await find(request);
+        if (!tab) {
+          throw Error('No matching tab found');
+        }
 
         const observe = iport => {
           if (iport.sender.tab && iport.sender.tab.id === tab.id) {
@@ -443,6 +448,8 @@ chrome.runtime.onConnectExternal.addListener(eport => {
       catch (e) {
         console.error(e);
         eport.postMessage({
+          type: 'error',
+          message: e.message,
           error: e.message
         });
       }
@@ -462,7 +469,20 @@ chrome.runtime.onConnectExternal.addListener(eport => {
       }
       else {
         eport.postMessage({
+          type: 'error',
+          message: 'request must include "jobs" key',
           error: 'request must include "jobs" key'
+        });
+      }
+    }
+    else {
+      const handled = await self.seasonMcpHandle?.(request, eport);
+      if (!handled) {
+        const msg = 'Unknown command: ' + request?.cmd;
+        eport.postMessage({
+          type: 'error',
+          message: msg,
+          error: msg
         });
       }
     }

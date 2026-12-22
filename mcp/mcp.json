@@ -4,7 +4,7 @@
     "tools": [
       {
         "name": "find_media",
-        "description": "Detect media content (videos, audio, images) from web pages. Can scan existing tabs or open new tabs and monitor for media in real-time.",
+        "description": "Detect media content (videos, audio, HLS/DASH streams) from web pages. Can scan existing tabs or open new tabs and monitor for media in real-time.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -26,70 +26,72 @@
             },
             "open": {
               "type": "boolean",
-              "description": "When true and query is provided, opens a new tab and streams media detections in real-time",
+              "description": "When true and query.url is provided, opens a new tab and monitors media detections in real-time",
+              "optional": true
+            },
+            "stream": {
+              "type": "boolean",
+              "description": "When true, emits one 'media-detected' message per item instead of a single array batch",
               "optional": true
             }
           },
           "required": ["cmd"]
         },
         "outputSchema": {
-          "type": "array",
-          "description": "Array containing media detection results or errors",
-          "minItems": 1,
-          "items": {
-            "oneOf": [
-              {
+          "oneOf": [
+            {
+              "type": "array",
+              "description": "Batch of detected media entries",
+              "items": {
                 "type": "object",
-                "description": "Media detected response",
                 "properties": {
-                  "cmd": {
-                    "type": "string",
-                    "enum": ["media-detected"],
-                    "description": "Command identifier for media detection result"
-                  },
+                  "cmd": {"type": "string", "enum": ["media-detected"]},
                   "value": {
                     "type": "object",
-                    "description": "Detected media information",
                     "properties": {
-                      "url": {
-                        "type": "string",
-                        "description": "Direct URL to the media file"
-                      },
-                      "initiator": {
-                        "type": "string",
-                        "description": "Source URL that triggered the media load"
-                      }
+                      "url": {"type": "string"},
+                      "initiator": {"type": "string"}
                     },
                     "required": ["url"],
                     "additionalProperties": true
                   }
                 },
                 "required": ["cmd", "value"]
-              },
-              {
-                "type": "object",
-                "description": "Error response",
-                "properties": {
-                  "type": {
-                    "type": "string",
-                    "enum": ["error"],
-                    "description": "Indicates this is an error object",
-                    "optional": true
-                  },
-                  "message": {
-                    "type": "string",
-                    "description": "Human-readable error message"
-                  }
-                },
-                "required": ["message"]
               }
-            ]
-          }
+            },
+            {
+              "type": "object",
+              "description": "Single streamed media entry",
+              "properties": {
+                "cmd": {"type": "string", "enum": ["media-detected"]},
+                "value": {
+                  "type": "object",
+                  "properties": {
+                    "url": {"type": "string"},
+                    "initiator": {"type": "string"}
+                  },
+                  "required": ["url"],
+                  "additionalProperties": true
+                }
+              },
+              "required": ["cmd", "value"]
+            },
+            {
+              "type": "object",
+              "description": "Error response",
+              "properties": {
+                "type": {"type": "string", "enum": ["error"]},
+                "message": {"type": "string"},
+                "error": {"type": "string"}
+              },
+              "required": ["type", "message"]
+            }
+          ]
         }
       },
       {
         "name": "download_media",
-        "description": "Queue media files for download. Opens the downloader interface with the specified media items already added. Supports HLS streams.",
+        "description": "Queue media files for download. Opens the downloader interface with the specified media items already added. Supports HLS/DASH streams.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -106,24 +108,13 @@
                 "oneOf": [
                   {
                     "type": "object",
-                    "description": "Media job with full context",
                     "properties": {
-                      "url": {
-                        "type": "string",
-                        "description": "Direct URL to the media file"
-                      },
-                      "initiator": {
-                        "type": "string",
-                        "description": "Source URL that triggered the media load",
-                        "optional": true
-                      }
+                      "url": {"type": "string"},
+                      "initiator": {"type": "string", "optional": true}
                     },
                     "required": ["url"]
                   },
-                  {
-                    "type": "string",
-                    "description": "Media URL string (uses current tab as initiator)"
-                  }
+                  {"type": "string"}
                 ]
               }
             }
@@ -131,42 +122,290 @@
           "required": ["cmd", "jobs"]
         },
         "outputSchema": {
-          "type": "array",
-          "description": "Array containing confirmation or error",
-          "minItems": 1,
-          "items": {
-            "oneOf": [
-              {
-                "type": "object",
-                "description": "Success confirmation",
-                "properties": {
-                  "cmd": {
-                    "type": "string",
-                    "enum": ["queued"],
-                    "description": "Indicates media was queued for download"
-                  }
-                },
-                "required": ["cmd"]
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "cmd": {"type": "string", "enum": ["queued"]}
               },
-              {
-                "type": "object",
-                "description": "Error response",
-                "properties": {
-                  "type": {
-                    "type": "string",
-                    "enum": ["error"],
-                    "description": "Indicates this is an error object",
-                    "optional": true
+              "required": ["cmd"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {"type": "string", "enum": ["error"]},
+                "message": {"type": "string"},
+                "error": {"type": "string"}
+              },
+              "required": ["type", "message"]
+            }
+          ]
+        }
+      },
+      {
+        "name": "inspect_season_page",
+        "description": "Inspect a series/streaming tab across all frames to auto-detect season/episode dropdowns or lists, Play button (including embed iframes), Next Episode, GO button, mirror list, saved manual overrides, and passive anti-bot/CAPTCHA presence.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "cmd": {
+              "type": "string",
+              "enum": ["inspect-season-page"],
+              "description": "Must be 'inspect-season-page'"
+            },
+            "tabId": {"type": "integer", "optional": true},
+            "query": {"type": "object", "optional": true, "additionalProperties": true},
+            "open": {"type": "boolean", "optional": true}
+          },
+          "required": ["cmd"]
+        },
+        "outputSchema": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "cmd": {"type": "string", "enum": ["season-inspected"]},
+                "value": {
+                  "type": "object",
+                  "properties": {
+                    "tabId": {"type": "integer"},
+                    "hostname": {"type": "string"},
+                    "url": {"type": "string"},
+                    "title": {"type": "string"},
+                    "seriesTitle": {"type": "string"},
+                    "selectors": {"type": "object", "additionalProperties": true},
+                    "seasons": {"type": "array", "items": {"type": "object"}},
+                    "currentSeasonIndex": {"type": "integer"},
+                    "episodes": {"type": "array", "items": {"type": "object"}},
+                    "currentEpisodeIndex": {"type": "integer"},
+                    "mirrors": {"type": "array", "items": {"type": "object"}},
+                    "hasVideo": {"type": "boolean"},
+                    "hasPlayerIframe": {"type": "boolean"},
+                    "captcha": {
+                      "type": "object",
+                      "properties": {
+                        "detected": {"type": "boolean"},
+                        "reason": {"type": "string"}
+                      },
+                      "required": ["detected", "reason"]
+                    }
                   },
-                  "message": {
-                    "type": "string",
-                    "description": "Human-readable error message"
-                  }
-                },
-                "required": ["message"]
-              }
-            ]
-          }
+                  "required": ["tabId", "hostname", "selectors", "seasons", "episodes", "captcha"]
+                }
+              },
+              "required": ["cmd", "value"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {"type": "string", "enum": ["error"]},
+                "message": {"type": "string"},
+                "error": {"type": "string"}
+              },
+              "required": ["type", "message"]
+            }
+          ]
+        }
+      },
+      {
+        "name": "manage_season_profile",
+        "description": "List, read, update, or reset saved per-domain selector profiles (chrome.storage.local key 'season-profiles').",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "cmd": {
+              "type": "string",
+              "enum": ["manage-season-profile"],
+              "description": "Must be 'manage-season-profile'"
+            },
+            "action": {
+              "type": "string",
+              "enum": ["list", "get", "set", "reset"],
+              "description": "Operation to perform on stored domain profiles"
+            },
+            "hostname": {
+              "type": "string",
+              "description": "Target site hostname (required for get, set, reset)",
+              "optional": true
+            },
+            "profile": {
+              "type": "object",
+              "description": "Profile fields to merge for action 'set' (selectors, seriesTitle, filenameTemplate)",
+              "optional": true,
+              "additionalProperties": true
+            }
+          },
+          "required": ["cmd", "action"]
+        },
+        "outputSchema": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "cmd": {"type": "string", "enum": ["season-profile"]},
+                "value": {
+                  "type": "object",
+                  "properties": {
+                    "action": {"type": "string", "enum": ["list", "get", "set", "reset"]},
+                    "hostname": {"type": "string", "optional": true},
+                    "profile": {"type": ["object", "null"], "optional": true},
+                    "profiles": {"type": "object", "optional": true}
+                  },
+                  "required": ["action"]
+                }
+              },
+              "required": ["cmd", "value"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {"type": "string", "enum": ["error"]},
+                "message": {"type": "string"},
+                "error": {"type": "string"}
+              },
+              "required": ["type", "message"]
+            }
+          ]
+        }
+      },
+      {
+        "name": "open_season_downloader",
+        "description": "Open the Season / Auto downloader tab pre-configured with optional presets and selector overrides. Requires user gesture inside the extension window to pick the destination folder and start downloading.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "cmd": {
+              "type": "string",
+              "enum": ["open-season-downloader"],
+              "description": "Must be 'open-season-downloader'"
+            },
+            "tabId": {"type": "integer", "optional": true},
+            "query": {"type": "object", "optional": true, "additionalProperties": true},
+            "open": {"type": "boolean", "optional": true},
+            "seasons": {
+              "oneOf": [
+                {"type": "string", "enum": ["all"]},
+                {"type": "array", "items": {"type": "integer"}}
+              ],
+              "description": "'all' or list of 0-based season indices / 1-based season numbers",
+              "optional": true
+            },
+            "startEpisode": {"type": "integer", "minimum": 1, "optional": true},
+            "endEpisode": {"type": "integer", "minimum": 0, "optional": true},
+            "maxEpisodes": {"type": "integer", "minimum": 0, "optional": true},
+            "seriesTitle": {"type": "string", "optional": true},
+            "filenameTemplate": {"type": "string", "optional": true},
+            "quality": {"type": "string", "enum": ["highest", "lowest"], "optional": true},
+            "useSubfolders": {"type": "boolean", "optional": true},
+            "skipExisting": {"type": "boolean", "optional": true},
+            "closePopups": {"type": "boolean", "optional": true},
+            "mirrorFallback": {"type": "boolean", "optional": true},
+            "selectors": {"type": "object", "optional": true, "additionalProperties": true}
+          },
+          "required": ["cmd"]
+        },
+        "outputSchema": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "cmd": {"type": "string", "enum": ["season-opened"]},
+                "value": {
+                  "type": "object",
+                  "properties": {
+                    "tabId": {"type": "integer"},
+                    "windowId": {"type": ["integer", "null"]},
+                    "hostname": {"type": "string"},
+                    "note": {"type": "string"}
+                  },
+                  "required": ["tabId", "hostname", "note"]
+                }
+              },
+              "required": ["cmd", "value"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {"type": "string", "enum": ["error"]},
+                "message": {"type": "string"},
+                "error": {"type": "string"}
+              },
+              "required": ["type", "message"]
+            }
+          ]
+        }
+      },
+      {
+        "name": "pilot_season_page",
+        "description": "Execute a single DOM navigation or playback action on a series tab using saved profile selectors and auto-detection. Never clicks, solves, or bypasses CAPTCHA/anti-bot elements.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "cmd": {
+              "type": "string",
+              "enum": ["pilot-season-page"],
+              "description": "Must be 'pilot-season-page'"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "read-state",
+                "select-season",
+                "select-episode",
+                "click-next",
+                "select-mirror",
+                "trigger-play",
+                "pause-media",
+                "highlight"
+              ]
+            },
+            "tabId": {"type": "integer", "optional": true},
+            "query": {"type": "object", "optional": true, "additionalProperties": true},
+            "open": {"type": "boolean", "optional": true},
+            "seasonIndex": {"type": "integer", "optional": true},
+            "targetEpisodeIndex": {"type": "integer", "optional": true},
+            "episodeIndex": {"type": "integer", "optional": true},
+            "preferredMirror": {"type": "string", "optional": true},
+            "fallbackIndex": {"type": "integer", "optional": true},
+            "allowCenterFallback": {"type": "boolean", "optional": true},
+            "role": {
+              "type": "string",
+              "enum": ["play", "next", "season", "episode", "go", "mirror"],
+              "optional": true
+            },
+            "selector": {"type": "string", "optional": true},
+            "inIframe": {"type": "boolean", "optional": true}
+          },
+          "required": ["cmd", "action"]
+        },
+        "outputSchema": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "cmd": {"type": "string", "enum": ["season-action-result"]},
+                "value": {
+                  "type": "object",
+                  "properties": {
+                    "tabId": {"type": "integer"},
+                    "action": {"type": "string"},
+                    "result": {"type": ["object", "array", "null"]}
+                  },
+                  "required": ["tabId", "action"]
+                }
+              },
+              "required": ["cmd", "value"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {"type": "string", "enum": ["error"]},
+                "message": {"type": "string"},
+                "error": {"type": "string"}
+              },
+              "required": ["type", "message"]
+            }
+          ]
         }
       }
     ]

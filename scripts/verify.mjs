@@ -427,4 +427,40 @@ const stateAfterSwitch = domWindow.__dfwSeasonAgent.readState({
 assert.equal(stateAfterSwitch.episodes[0].value, '/serie/8003/2-saison/1-episode.html');
 
 console.log('Season Pilot logic tests OK');
+
+// 6. Validate MCP schema, handlers, and documentation
+const mcpSchema = JSON.parse(fs.readFileSync(path.join(rootDir, 'mcp/mcp.json'), 'utf8'));
+const mcpOutput = JSON.parse(fs.readFileSync(path.join(rootDir, 'mcp/mcp.output'), 'utf8'));
+assert.equal(mcpSchema.jsonrpc, '2.0');
+assert.equal(mcpOutput.jsonrpc, '2.0');
+const tools = mcpSchema.result?.tools || [];
+const expectedTools = [
+  'find_media',
+  'download_media',
+  'inspect_season_page',
+  'manage_season_profile',
+  'open_season_downloader',
+  'pilot_season_page'
+];
+assert.deepEqual(tools.map(t => t.name), expectedTools, 'mcp.json tools mismatch');
+
+const workerSrc = fs.readFileSync(path.join(rootDir, 'worker.js'), 'utf8');
+const seasonCoreSrc = fs.readFileSync(path.join(rootDir, 'plugins/season-pilot/core.js'), 'utf8');
+const mcpReadme = fs.readFileSync(path.join(rootDir, 'mcp/README.md'), 'utf8');
+const rootReadme = fs.readFileSync(path.join(rootDir, 'README.md'), 'utf8');
+
+for (const tool of tools) {
+  const cmd = tool.inputSchema?.properties?.cmd?.enum?.[0];
+  assert.ok(cmd, `Missing cmd enum for tool ${tool.name}`);
+  assert.ok(
+    workerSrc.includes(`'${cmd}'`) || seasonCoreSrc.includes(`'${cmd}'`),
+    `MCP command '${cmd}' is not handled in worker.js or plugins/season-pilot/core.js`
+  );
+  assert.ok(mcpReadme.includes(tool.name), `mcp/README.md missing tool ${tool.name}`);
+  assert.ok(mcpReadme.includes(cmd), `mcp/README.md missing cmd ${cmd}`);
+}
+assert.ok(rootReadme.includes('mcp/README.md'), 'README.md must link to mcp/README.md');
+assert.ok(rootReadme.includes('mcp/mcp.json'), 'README.md must link to mcp/mcp.json');
+console.log(`MCP schema, handlers & docs OK (${tools.length} tools)`);
+
 console.log('ALL VERIFICATION CHECKS PASSED');

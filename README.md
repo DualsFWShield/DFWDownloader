@@ -18,6 +18,12 @@ Extension Manifest V3 pour Chrome et Firefox basée sur **Live Stream Downloader
 - `scripts/build.mjs` — Build sans dépendance (`dist/chrome/`, `dist/firefox/`, `.zip`, `.crx`, `.xpi`) avec vérification `--verify`.
 - `.github/workflows/build.yml` — Workflow GitHub Actions (CI + artifacts + releases sur tags `v*`).
 
+## Serveur MCP
+L'extension expose 6 outils JSON-RPC 2.0 / MCP pour pilotage externe : `find_media`, `download_media`, `inspect_season_page`, `manage_season_profile`, `open_season_downloader` et `pilot_season_page`.
+- Documentation complète et exemples : [mcp/README.md](mcp/README.md)
+- Schéma des outils : [mcp/mcp.json](mcp/mcp.json)
+- Exemples de réponses : [mcp/mcp.output](mcp/mcp.output)
+
 ## Build local (Node.js ≥ 22)
 ```bash
 npm run verify
