@@ -1,0 +1,1405 @@
+/**
+    Season Pilot - Multi-season orchestration, stream scoring & profile persistence
+    License: MPL-2.0
+*/
+
+/* global network, extract, MyGet, events */
+
+{
+  const AD_URL_RE = /(?:doubleclick\.net|googlesyndication\.com|imasdk\.googleapis\.com|adservice\.google|adsystem\.com|popads\.net|exoclick\.com|juicyads\.com|trafficjunky\.net|\/vast[/?]|vpaid|analytics\.js|gtm\.js)/i;
+  const SUBTITLE_EXT_RE = /\.(?:vtt|webvtt|srt|ass|ssa)(?:[?#]|$)/i;
+  const HLS_RE = /\.m3u8(?:[?#]|$)|[?&](?:format|type)=(?:m3u8|hls)|^data:application\/vnd\.apple\.mpegurl|^data:application\/x-mpegurl/i;
+  const DASH_RE = /\.mpd(?:[?#]|$)|[?&](?:format|type)=(?:mpd|dash)|^data:application\/dash\+xml/i;
+  const VIDEO_EXT_RE = /\.(?:mp4|webm|mkv|mov|flv|m4v|avi|ogv)(?:[?#]|$)/i;
+  const SEGMENT_EXT_RE = /\.(?:ts|m4s|m4a|cmfv|cmfa)(?:[?#]|$)/i;
+  const STATIC_SKIP_RE = /\.(?:js|mjs|css|png|jpe?g|gif|webp|svg|woff2?|ico|json|html?|xml)(?:[?#]|$)/i;
+
+  const getHeaderValue = (headers, targetName) => {
+    if (!Array.isArray(headers)) {
+      return '';
+    }
+    const found = headers.find(h => h.name && h.name.toLowerCase() === targetName);
+    return found?.value || '';
+  };
+
+  const parseContentLength = headers => {
+    const cr = getHeaderValue(headers, 'content-range');
+    if (cr && cr.includes('/')) {
+      const total = Number(cr.split('/')[1]);
+      if (Number.isFinite(total) && total > 0) {
+        return total;
+      }
+    }
+    const cl = Number(getHeaderValue(headers, 'content-length'));
+    return Number.isFinite(cl) && cl > 0 ? cl : 0;
+  };
+
+  const sanitizeSegment = str => {
+    return String(str || '')
+      .replace(/[\\/:*?"<>|\0]/g, '_')
+      .replace(/\s+/g, ' ')
+      .replace(/^[.\s]+|[.\s]+$/g, '')
+      .slice(0, 140) || 'Episode';
+  };
+
+  const extractNumber = (text, fallback = 1) => {
+    const s = String(text || '');
+    const m = s.match(/(?:saison|season|s|ep(?:isode)?|[ée]p(?:isode)?|e)\s*0*(\d{1,4})/i) ||
+      s.match(/(\d{1,4})/);
+    const n = m ? Number(m[1]) : NaN;
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
+  };
+
+  const formatEpisodeFilename = (template, info = {}) => {
+    const series = info.series || 'Serie';
+    const seasonNum = Number.isFinite(info.seasonNum) ? info.seasonNum : 1;
+    const episodeNum = Number.isFinite(info.episodeNum) ? info.episodeNum : 1;
+    const pad2 = n => String(n).padStart(2, '0');
+    const raw = String(template || '{series} - S{S}E{E}')
+      .replaceAll('{series}', series)
+      .replaceAll('{S}', pad2(seasonNum))
+      .replaceAll('{E}', pad2(episodeNum))
+      .replaceAll('{s}', String(seasonNum))
+      .replaceAll('{e}', String(episodeNum))
+      .replaceAll('{season}', info.seasonLabel || `Saison ${seasonNum}`)
+      .replaceAll('{episode}', info.episodeLabel || `Episode ${episodeNum}`)
+      .replaceAll('{title}', info.title || series);
+    return sanitizeSegment(raw);
+  };
+
+  const scoreStreamCandidate = (entry, blockedFn = null) => {
+    const url = entry?.url || '';
+    if (!url || (!/^https?:\/\//i.test(url) && !url.startsWith('data:'))) {
+      return -1;
+    }
+    if (blockedFn && blockedFn({host: entry.initiator || '', stream: url})?.value) {
+      return -1;
+    }
+    if (SUBTITLE_EXT_RE.test(url) || AD_URL_RE.test(url)) {
+      return -1;
+    }
+
+    const ct = getHeaderValue(entry.responseHeaders, 'content-type').toLowerCase();
+    const size = parseContentLength(entry.responseHeaders);
+
+    if (ct.startsWith('text/html') || ct.startsWith('image/') || ct.includes('javascript') || ct.startsWith('text/css')) {
+      return -1;
+    }
+    if (!ct && STATIC_SKIP_RE.test(url)) {
+      return -1;
+    }
+
+    // HLS Manifest
+    if (HLS_RE.test(url) || ct.includes('mpegurl')) {
+      let score = 100;
+      if (/(?:master|playlist|index)[^/]*\.m3u8/i.test(url)) {
+        score += 15;
+      }
+      if (/(?:preview|thumb|sprite|trailer|sample|ad[_-])/i.test(url)) {
+        score -= 35;
+      }
+      return score;
+    }
+
+    // DASH Manifest
+    if (DASH_RE.test(url) || ct.includes('dash+xml')) {
+      return 92;
+    }
+
+    // Direct Video
+    if (ct.startsWith('video/') || VIDEO_EXT_RE.test(url) || (entry.type === 'media' && !ct.startsWith('audio/'))) {
+      let score = 75;
+      if (size >= 5 * 1024 * 1024) {
+        score += 20;
+      }
+      else if (size > 0 && size < 1 * 1024 * 1024) {
+        score -= 35;
+      }
+      if (/(?:preview|thumb|sprite|ad[_-]|preroll|bumper)/i.test(url)) {
+        score -= 40;
+      }
+      return score;
+    }
+
+    // Raw TS/M4S segments (low fallback priority)
+    if (SEGMENT_EXT_RE.test(url)) {
+      if (size > 0 && size < 500 * 1024) {
+        return 5;
+      }
+      return 15;
+    }
+
+    if (ct.startsWith('audio/')) {
+      return 30;
+    }
+
+    return -1;
+  };
+
+  const getStreamExtension = (stream, defaultFormat = 'mkv') => {
+    const url = stream?.url || '';
+    const ct = getHeaderValue(stream?.responseHeaders, 'content-type').toLowerCase();
+    if (HLS_RE.test(url) || ct.includes('mpegurl') || DASH_RE.test(url) || ct.includes('dash+xml')) {
+      return defaultFormat || 'mkv';
+    }
+    if (typeof MyGet !== 'undefined' && typeof MyGet.guess === 'function') {
+      const headers = new Headers();
+      for (const {name, value} of (stream?.responseHeaders || [])) {
+        try {
+          headers.set(name, value);
+        }
+        catch (e) {}
+      }
+      const meta = {};
+      try {
+        MyGet.guess({url, headers}, meta);
+      }
+      catch (e) {}
+      if (meta.ext && meta.ext !== 'm3u8' && meta.ext !== 'mpd' && meta.ext !== 'txt') {
+        return meta.ext;
+      }
+    }
+    const extMatch = url.match(/\.([a-z0-9]{2,5})(?:[?#]|$)/i);
+    if (extMatch && /^(?:mp4|webm|mkv|mov|flv|m4v|avi|ts)$/i.test(extMatch[1])) {
+      return extMatch[1].toLowerCase();
+    }
+    return 'mp4';
+  };
+
+  const isManifestStream = stream => {
+    const url = stream?.url || '';
+    const ct = getHeaderValue(stream?.responseHeaders, 'content-type').toLowerCase();
+    return HLS_RE.test(url) || DASH_RE.test(url) || ct.includes('mpegurl') || ct.includes('dash+xml');
+  };
+
+  const sleep = (ms, signal) => new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      return reject(signal.reason || Error('ABORTED'));
+    }
+    const id = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(id);
+      reject(signal.reason || Error('ABORTED'));
+    };
+    signal?.addEventListener('abort', onAbort, {once: true});
+  });
+
+  const formatBytes = bytes => {
+    if (!Number.isFinite(bytes) || bytes <= 0) {
+      return '0 B';
+    }
+    if (typeof MyGet !== 'undefined' && typeof MyGet.size === 'function') {
+      return MyGet.size(bytes);
+    }
+    const units = ['B', 'KB', 'MB', 'GB'];
+    let i = 0;
+    let v = bytes;
+    while (v >= 1024 && i < units.length - 1) {
+      v /= 1024;
+      i += 1;
+    }
+    return `${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+  };
+
+  const SeasonUtils = {
+    sanitizeSegment,
+    extractNumber,
+    formatEpisodeFilename,
+    scoreStreamCandidate,
+    getStreamExtension,
+    isManifestStream,
+    parseContentLength,
+    formatBytes
+  };
+  self.SeasonUtils = SeasonUtils;
+
+  const PROFILE_STORAGE_KEY = 'season-profiles';
+  const CHECK_EXTS = ['mkv', 'mp4', 'ts', 'webm', 'mov', 'flv', 'm4v'];
+
+  class SeasonOrchestrator {
+    constructor(onEvent = () => {}) {
+      this.onEvent = onEvent;
+      this.running = false;
+      this.paused = false;
+      this.aborted = false;
+      this.pauseResolvers = [];
+      this.manualResolvers = [];
+      this.currentEpController = null;
+      this.runController = null;
+      this.monitorPort = null;
+      this.watchedTabId = null;
+      this.capturedStreams = [];
+      this.downloadedUrls = new Set();
+      this.blockedFn = null;
+      this.streamWaiterNotify = null;
+    }
+
+    emit(type, payload = {}) {
+      try {
+        this.onEvent({type, ...payload});
+      }
+      catch (e) {
+        console.warn('SeasonOrchestrator listener error', e);
+      }
+    }
+
+    /* Profile storage */
+    async loadAllProfiles() {
+      const data = await chrome.storage.local.get({[PROFILE_STORAGE_KEY]: {}});
+      return data[PROFILE_STORAGE_KEY] || {};
+    }
+
+    async loadProfile(hostname) {
+      if (!hostname) {
+        return {};
+      }
+      const all = await this.loadAllProfiles();
+      return all[hostname] || {};
+    }
+
+    async saveProfile(hostname, profile) {
+      if (!hostname) {
+        return;
+      }
+      const all = await this.loadAllProfiles();
+      all[hostname] = {
+        ...all[hostname],
+        ...profile,
+        updatedAt: Date.now()
+      };
+      await chrome.storage.local.set({[PROFILE_STORAGE_KEY]: all});
+    }
+
+    async resetProfile(hostname) {
+      if (!hostname) {
+        return;
+      }
+      const all = await this.loadAllProfiles();
+      delete all[hostname];
+      await chrome.storage.local.set({[PROFILE_STORAGE_KEY]: all});
+    }
+
+    /* Background port management */
+    ensureMonitorPort(tabId) {
+      if (this.monitorPort && this.watchedTabId === tabId) {
+        return;
+      }
+      this.disconnectMonitor();
+      const port = chrome.runtime.connect({name: 'season-monitor'});
+      port.onMessage.addListener(msg => {
+        if (msg?.cmd === 'media-captured' && msg.tabId === tabId && msg.entry?.url) {
+          this.handleCapturedMedia(msg.entry);
+        }
+      });
+      port.onDisconnect.addListener(() => {
+        if (this.monitorPort === port) {
+          this.monitorPort = null;
+          if (this.running && !this.aborted && this.watchedTabId) {
+            setTimeout(() => {
+              if (this.running && !this.aborted) {
+                this.ensureMonitorPort(this.watchedTabId);
+              }
+            }, 300);
+          }
+        }
+      });
+      this.monitorPort = port;
+      this.watchedTabId = tabId;
+      port.postMessage({cmd: 'watch-start', tabId});
+    }
+
+    disconnectMonitor() {
+      if (this.monitorPort) {
+        try {
+          if (this.watchedTabId) {
+            this.monitorPort.postMessage({cmd: 'watch-stop', tabId: this.watchedTabId});
+            this.monitorPort.postMessage({cmd: 'popup-guard-disarm', tabId: this.watchedTabId});
+          }
+          this.monitorPort.disconnect();
+        }
+        catch (e) {}
+        this.monitorPort = null;
+      }
+    }
+
+    armPopupGuard(tabId, durationMs = 2500) {
+      try {
+        this.monitorPort?.postMessage({cmd: 'popup-guard-arm', tabId, durationMs});
+      }
+      catch (e) {}
+    }
+
+    handleCapturedMedia(entry) {
+      const score = scoreStreamCandidate(entry, this.blockedFn);
+      if (score < 0) {
+        return;
+      }
+      const existing = this.capturedStreams.find(s => s.url === entry.url);
+      if (existing) {
+        existing.score = Math.max(existing.score, score);
+        if (entry.responseHeaders?.length && !existing.responseHeaders?.length) {
+          existing.responseHeaders = entry.responseHeaders;
+        }
+      }
+      else {
+        this.capturedStreams.push({
+          ...entry,
+          score
+        });
+      }
+      if (this.streamWaiterNotify) {
+        this.streamWaiterNotify();
+      }
+    }
+
+    /* Injection helper */
+    async runInTab(tabId, action, payload = null, {allFrames = false, frameIds = null} = {}) {
+      const target = frameIds ? {tabId, frameIds} : {tabId, allFrames};
+      try {
+        await chrome.scripting.executeScript({
+          target,
+          files: ['/data/job/season/page-agent.js']
+        });
+      }
+      catch (e) {
+        // Fallback: try top frame if allFrames fails due to restricted frame
+        if (allFrames) {
+          try {
+            await chrome.scripting.executeScript({
+              target: {tabId},
+              files: ['/data/job/season/page-agent.js']
+            });
+          }
+          catch (err) {
+            return [];
+          }
+        }
+        else {
+          return [];
+        }
+      }
+
+      try {
+        const res = await chrome.scripting.executeScript({
+          target,
+          func: (act, arg) => {
+            const agent = window.__dfwSeasonAgent;
+            if (!agent || typeof agent[act] !== 'function') {
+              return null;
+            }
+            return agent[act](arg);
+          },
+          args: [action, payload]
+        });
+        return (res || []).map(r => ({frameId: r.frameId, result: r.result})).filter(r => r.result != null);
+      }
+      catch (e) {
+        return [];
+      }
+    }
+
+    /* Inspect tab and merge saved manual profile */
+    async inspectTab(tabId, profileOverride = null) {
+      let tab = null;
+      try {
+        tab = await chrome.tabs.get(tabId);
+      }
+      catch (e) {
+        return {error: 'Onglet source introuvable.'};
+      }
+      let hostname = '';
+      try {
+        hostname = new URL(tab.url).hostname;
+      }
+      catch (e) {}
+
+      const savedProfile = profileOverride || await this.loadProfile(hostname);
+      const frameResults = await this.runInTab(tabId, 'detectAllInFrame', null, {allFrames: true});
+      const topEntry = frameResults.find(r => r.result?.isTop)?.result || {};
+      const childEntries = frameResults.filter(r => !r.result?.isTop).map(r => ({
+        frameId: r.frameId,
+        ...r.result
+      }));
+
+      // Pick best auto play button (prefer large visible embed iframe play over top-frame fallback)
+      const playCandidates = [
+        ...(topEntry.play ? [topEntry.play] : []),
+        ...childEntries.filter(c => c.play && c.width >= 200 && c.height >= 120).map(c => c.play)
+      ].sort((a, b) => (b.score || 0) - (a.score || 0));
+      const bestAutoPlay = playCandidates[0] || null;
+
+      const captchaHit = frameResults.find(r => r.result?.captcha?.detected)?.result?.captcha || {detected: false, reason: ''};
+
+      const mergeSlot = (role, autoDesc) => {
+        const manual = savedProfile?.selectors?.[role];
+        if (manual?.selector) {
+          return {
+            ...autoDesc,
+            ...manual,
+            source: 'manual',
+            autoFallback: autoDesc || null,
+            // Preserve live options/mirrors from auto-detection if same mode
+            options: autoDesc?.options || manual.options || [],
+            mirrors: autoDesc?.mirrors || manual.mirrors || []
+          };
+        }
+        return autoDesc || null;
+      };
+
+      const mergedSelectors = {
+        play: mergeSlot('play', bestAutoPlay),
+        next: mergeSlot('next', topEntry.next || null),
+        season: mergeSlot('season', topEntry.season || null),
+        episode: mergeSlot('episode', topEntry.episode || null),
+        go: mergeSlot('go', topEntry.go || null),
+        mirror: mergeSlot('mirror', topEntry.mirror || null)
+      };
+
+      // Refresh live options if a manual season/episode/mirror selector was provided
+      const liveState = await this.readLiveState(tabId, mergedSelectors);
+      if (mergedSelectors.season && liveState?.seasons?.length) {
+        mergedSelectors.season.options = liveState.seasons;
+        mergedSelectors.season.count = liveState.seasons.length;
+        mergedSelectors.season.selectedIndex = liveState.currentSeasonIndex;
+        if (mergedSelectors.season.source === 'auto') {
+          mergedSelectors.season.detail = `${liveState.seasons.length} saison(s)`;
+        }
+      }
+      if (mergedSelectors.episode && liveState?.episodes?.length) {
+        mergedSelectors.episode.options = liveState.episodes;
+        mergedSelectors.episode.count = liveState.episodes.length;
+        mergedSelectors.episode.selectedIndex = liveState.currentEpisodeIndex;
+        if (mergedSelectors.episode.source === 'auto') {
+          mergedSelectors.episode.detail = `${liveState.episodes.length} épisode(s)`;
+        }
+      }
+      if (mergedSelectors.mirror && liveState?.mirrors?.length) {
+        mergedSelectors.mirror.mirrors = liveState.mirrors;
+      }
+
+      return {
+        hostname,
+        url: tab.url,
+        title: tab.title,
+        seriesTitle: savedProfile?.seriesTitle || topEntry.seriesTitle || liveState?.seriesTitle || 'Serie',
+        selectors: mergedSelectors,
+        seasons: liveState?.seasons || mergedSelectors.season?.options || [],
+        currentSeasonIndex: liveState?.currentSeasonIndex || 0,
+        episodes: liveState?.episodes || mergedSelectors.episode?.options || [],
+        currentEpisodeIndex: liveState?.currentEpisodeIndex || 0,
+        mirrors: liveState?.mirrors || mergedSelectors.mirror?.mirrors || [],
+        hasVideo: Boolean(topEntry.hasVideo || childEntries.some(c => c.hasVideo)),
+        hasPlayerIframe: Boolean(topEntry.playerIframes?.length),
+        captcha: captchaHit,
+        savedProfile
+      };
+    }
+
+    async readLiveState(tabId, selectors) {
+      const res = await this.runInTab(tabId, 'readState', selectors, {allFrames: false});
+      return res[0]?.result || null;
+    }
+
+    async detectCaptchaAllFrames(tabId) {
+      const res = await this.runInTab(tabId, 'detectCaptcha', null, {allFrames: true});
+      const hit = res.find(r => r.result?.detected);
+      return hit?.result || {detected: false, reason: ''};
+    }
+
+    async highlightInTab(tabId, descriptor) {
+      if (!descriptor?.selector) {
+        return false;
+      }
+      const res = await this.runInTab(tabId, 'highlightElement', descriptor, {allFrames: true});
+      return res.some(r => r.result?.highlighted);
+    }
+
+    /* Clear extension storage on tab before capturing a new episode */
+    async clearTabMediaStorage(tabId) {
+      this.capturedStreams = [];
+      try {
+        await chrome.scripting.executeScript({
+          target: {tabId, allFrames: true},
+          func: () => {
+            if (self.storage?.clear) {
+              self.storage.clear();
+            }
+          }
+        });
+      }
+      catch (e) {}
+    }
+
+    /* Pause/resume & manual intervention gates */
+    pause() {
+      if (!this.running || this.paused) {
+        return;
+      }
+      this.paused = true;
+      this.emit('state', {status: 'paused'});
+    }
+
+    resume() {
+      this.paused = false;
+      while (this.pauseResolvers.length) {
+        this.pauseResolvers.shift()();
+      }
+      while (this.manualResolvers.length) {
+        this.manualResolvers.shift()('resume');
+      }
+      if (this.running) {
+        this.emit('state', {status: 'running'});
+      }
+    }
+
+    skipCurrentEpisode() {
+      this.currentEpController?.abort(Error('EPISODE_SKIPPED'));
+      while (this.manualResolvers.length) {
+        this.manualResolvers.shift()('skip');
+      }
+      while (this.pauseResolvers.length) {
+        this.pauseResolvers.shift()();
+      }
+    }
+
+    stop() {
+      this.aborted = true;
+      this.paused = false;
+      this.currentEpController?.abort(Error('SEASON_STOPPED'));
+      this.runController?.abort(Error('SEASON_STOPPED'));
+      while (this.pauseResolvers.length) {
+        this.pauseResolvers.shift()();
+      }
+      while (this.manualResolvers.length) {
+        this.manualResolvers.shift()('stop');
+      }
+    }
+
+    async waitIfPaused() {
+      while (this.paused && !this.aborted) {
+        await new Promise(resolve => this.pauseResolvers.push(resolve));
+      }
+      if (this.aborted) {
+        throw Error('SEASON_STOPPED');
+      }
+    }
+
+    async waitForManualAction(tabId, reason, {allowAutoStreamResume = true, signal} = {}) {
+      this.emit('manual-required', {reason, tabId});
+      try {
+        const tab = await chrome.tabs.get(tabId);
+        await chrome.windows.update(tab.windowId, {focused: true});
+        await chrome.tabs.update(tabId, {active: true});
+      }
+      catch (e) {}
+
+      return new Promise(resolve => {
+        let settled = false;
+        const finish = action => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          clearInterval(pollId);
+          this.streamWaiterNotify = null;
+          signal?.removeEventListener('abort', onAbort);
+          this.emit('manual-cleared');
+          resolve(action);
+        };
+        const onAbort = () => finish(this.aborted ? 'stop' : 'skip');
+        signal?.addEventListener('abort', onAbort, {once: true});
+
+        this.manualResolvers.push(action => finish(action));
+
+        const checkStream = () => {
+          if (!allowAutoStreamResume) {
+            return;
+          }
+          const valid = this.capturedStreams.filter(s => s.score >= 60 && !this.downloadedUrls.has(s.url));
+          if (valid.length > 0) {
+            finish('stream-ready');
+          }
+        };
+        if (allowAutoStreamResume) {
+          this.streamWaiterNotify = checkStream;
+        }
+        const pollId = setInterval(() => {
+          checkStream();
+        }, 700);
+      });
+    }
+
+    /* Wait for best stream candidate */
+    async waitForBestStream(tabId, {timeoutMs = 15000, settleMs = 2000, signal} = {}) {
+      const start = Date.now();
+      let firstGoodAt = 0;
+
+      while (Date.now() - start < timeoutMs) {
+        if (signal?.aborted) {
+          throw signal.reason || Error('ABORTED');
+        }
+
+        // Poll direct <video> & player JS objects as fallback
+        const directRes = await this.runInTab(tabId, 'extractDirectMedia', null, {allFrames: true});
+        for (const r of directRes) {
+          for (const item of (r.result || [])) {
+            this.handleCapturedMedia({...item, frameId: r.frameId, type: 'media'});
+          }
+        }
+        if (typeof extract !== 'undefined' && typeof extract.player === 'function') {
+          try {
+            const pItems = await extract.player(tabId);
+            for (const item of (pItems || [])) {
+              this.handleCapturedMedia({...item, frameId: 0, type: 'media'});
+            }
+          }
+          catch (e) {}
+        }
+
+        const fresh = this.capturedStreams
+          .filter(s => !this.downloadedUrls.has(s.url))
+          .sort((a, b) => b.score - a.score);
+
+        const best = fresh[0];
+        if (best && best.score >= 60) {
+          if (!firstGoodAt) {
+            firstGoodAt = Date.now();
+          }
+          const elapsedSinceGood = Date.now() - firstGoodAt;
+          if ((best.score >= 110 && elapsedSinceGood >= 600) || elapsedSinceGood >= settleMs) {
+            return best;
+          }
+        }
+
+        await new Promise(resolve => {
+          let done = false;
+          const finish = () => {
+            if (!done) {
+              done = true;
+              clearTimeout(t);
+              this.streamWaiterNotify = null;
+              resolve();
+            }
+          };
+          const t = setTimeout(finish, 450);
+          this.streamWaiterNotify = finish;
+        });
+      }
+
+      // Return best available (even lower score like .mp4 or .ts) if timeout hit
+      const fallback = this.capturedStreams
+        .filter(s => !this.downloadedUrls.has(s.url) && s.score >= 15)
+        .sort((a, b) => b.score - a.score)[0];
+      return fallback || null;
+    }
+
+    async resolveStreamReferer(tabId, stream) {
+      if (stream?.frameId > 0) {
+        try {
+          const res = await chrome.scripting.executeScript({
+            target: {tabId, frameIds: [stream.frameId]},
+            func: () => location.href
+          });
+          const frameUrl = res?.[0]?.result;
+          if (frameUrl && /^https?:\/\//i.test(frameUrl)) {
+            return frameUrl;
+          }
+        }
+        catch (e) {}
+      }
+      if (stream?.initiator && /^https?:\/\//i.test(stream.initiator)) {
+        return stream.initiator;
+      }
+      try {
+        const tab = await chrome.tabs.get(tabId);
+        return tab.url || '';
+      }
+      catch (e) {
+        return '';
+      }
+    }
+
+    async waitForPageTransition(tabId, prevUrl, prevDomSig, timeoutMs = 15000, signal = null) {
+      const start = Date.now();
+      let sawLoading = false;
+      let completedAfterLoading = false;
+
+      const onUpdated = (id, info) => {
+        if (id !== tabId) {
+          return;
+        }
+        if (info.status === 'loading') {
+          sawLoading = true;
+        }
+        else if (info.status === 'complete' && sawLoading) {
+          completedAfterLoading = true;
+        }
+      };
+      chrome.tabs.onUpdated.addListener(onUpdated);
+
+      try {
+        while (Date.now() - start < timeoutMs) {
+          if (signal?.aborted) {
+            throw signal.reason || Error('ABORTED');
+          }
+          if (completedAfterLoading) {
+            await sleep(700, signal);
+            return true;
+          }
+          if (!sawLoading && Date.now() - start >= 1200) {
+            try {
+              const tab = await chrome.tabs.get(tabId);
+              if (tab.url && tab.url !== prevUrl) {
+                await sleep(700, signal);
+                return true;
+              }
+              const st = await this.readLiveState(tabId, {});
+              if (st?.domSignature && st.domSignature !== prevDomSig) {
+                await sleep(450, signal);
+                return true;
+              }
+            }
+            catch (e) {}
+          }
+          await sleep(250, signal);
+        }
+        return false;
+      }
+      finally {
+        chrome.tabs.onUpdated.removeListener(onUpdated);
+      }
+    }
+
+    async waitForTabComplete(tabId, timeoutMs = 15000, signal = null) {
+      const start = Date.now();
+      let done = false;
+      const onUpdated = (id, info) => {
+        if (id === tabId && info.status === 'complete') {
+          done = true;
+        }
+      };
+      chrome.tabs.onUpdated.addListener(onUpdated);
+      try {
+        while (!done && Date.now() - start < timeoutMs) {
+          if (signal?.aborted) {
+            throw signal.reason || Error('ABORTED');
+          }
+          await sleep(200, signal);
+        }
+        await sleep(700, signal);
+      }
+      finally {
+        chrome.tabs.onUpdated.removeListener(onUpdated);
+      }
+    }
+
+    /* Folder & skip-if-exists helpers */
+    async getSeasonDirectory(rootDir, seasonLabel, seasonNum, useSubfolders) {
+      const supportsSubdirs = typeof window.showSaveFilePicker !== 'undefined' && typeof rootDir.getDirectoryHandle === 'function';
+      if (!useSubfolders || !supportsSubdirs) {
+        return rootDir;
+      }
+      const name = sanitizeSegment(seasonLabel || `Saison ${String(seasonNum).padStart(2, '0')}`);
+      return rootDir.getDirectoryHandle(name, {create: true});
+    }
+
+    async fileExistsNonEmpty(dirHandle, baseName) {
+      if (!dirHandle?.values) {
+        return false;
+      }
+      try {
+        const targets = new Set(CHECK_EXTS.map(ext => `${baseName}.${ext}`.toLowerCase()));
+        for await (const entry of dirHandle.values()) {
+          if (entry.kind === 'file' && targets.has(entry.name.toLowerCase())) {
+            const file = await entry.getFile();
+            if (file.size > 0) {
+              return file.size;
+            }
+          }
+        }
+      }
+      catch (e) {}
+      return false;
+    }
+
+    /* Main multi-season execution loop */
+    async start(config) {
+      if (this.running) {
+        return;
+      }
+      this.running = true;
+      this.paused = false;
+      this.aborted = false;
+      this.runController = new AbortController();
+      this.downloadedUrls.clear();
+      this.capturedStreams = [];
+
+      self.seasonRunning = true;
+      self.seasonAutoMode = true;
+      self.seasonAutoQuality = config.quality || 'highest';
+
+      const {
+        tabId,
+        dirHandle,
+        selectedSeasons,
+        startEpisodeIndex = 0,
+        endEpisodeIndex = null,
+        maxEpisodes = 0,
+        seriesTitle = 'Serie',
+        filenameTemplate = '{series} - S{S}E{E}',
+        useSubfolders = true,
+        skipExisting = true,
+        closePopups = true,
+        mirrorFallback = true,
+        playRetries = 3,
+        streamTimeoutSec = 20,
+        delayBetweenEpisodesSec = 2,
+        selectors = {}
+      } = config;
+
+      try {
+        this.blockedFn = await network.blocked();
+      }
+      catch (e) {
+        this.blockedFn = null;
+      }
+
+      this.ensureMonitorPort(tabId);
+      this.emit('state', {status: 'running'});
+
+      const globalStats = {
+        completed: 0,
+        skipped: 0,
+        failed: 0,
+        processed: 0
+      };
+
+      try {
+        for (let sIdx = 0; sIdx < selectedSeasons.length; sIdx += 1) {
+          await this.waitIfPaused();
+
+          const seasonInfo = selectedSeasons[sIdx];
+          const isFirstSelectedSeason = sIdx === 0;
+          const seasonNum = extractNumber(seasonInfo.text, seasonInfo.index + 1);
+          const targetDir = await this.getSeasonDirectory(dirHandle, seasonInfo.text, seasonNum, useSubfolders);
+
+          this.emit('log', {
+            level: 'info',
+            text: `=== ${seasonInfo.text || `Saison ${seasonNum}`} ===`
+          });
+
+          let state = await this.readLiveState(tabId, selectors);
+          if (!state) {
+            throw Error('Impossible de lire la page source (onglet fermé ou restreint).');
+          }
+
+          // Switch season if needed
+          if (selectedSeasons.length > 0 && seasonInfo.hasControl && state.currentSeasonIndex !== seasonInfo.index) {
+            this.emit('status', {text: `Changement vers ${seasonInfo.text}...`});
+            const prevUrl = state.href;
+            const prevSig = state.domSignature;
+            const navRes = await this.runInTab(tabId, 'selectSeason', {
+              seasonDescriptor: selectors.season,
+              seasonIndex: seasonInfo.index,
+              episodeDescriptor: selectors.episode,
+              goDescriptor: selectors.go,
+              targetEpisodeIndex: isFirstSelectedSeason ? startEpisodeIndex : 0
+            }, {allFrames: false});
+            const info = navRes[0]?.result;
+            const transitioned = await this.waitForPageTransition(tabId, prevUrl, prevSig, 10000, this.runController.signal);
+            if (!transitioned && info?.optionUrlHint) {
+              const nextUrl = new URL(info.optionUrlHint, prevUrl).href;
+              await chrome.tabs.update(tabId, {url: nextUrl});
+              await this.waitForTabComplete(tabId, 15000, this.runController.signal);
+            }
+            state = await this.readLiveState(tabId, selectors);
+          }
+
+          // Jump to start episode if first selected season and requested
+          if (isFirstSelectedSeason && startEpisodeIndex > 0 && state?.episodes?.length > startEpisodeIndex && state.currentEpisodeIndex !== startEpisodeIndex) {
+            this.emit('status', {text: `Navigation vers l'épisode ${startEpisodeIndex + 1}...`});
+            const prevUrl = state.href;
+            const prevSig = state.domSignature;
+            const epRes = await this.runInTab(tabId, 'selectEpisode', {
+              episodeDescriptor: selectors.episode,
+              episodeIndex: startEpisodeIndex,
+              goDescriptor: selectors.go
+            }, {allFrames: false});
+            const info = epRes[0]?.result;
+            const transitioned = await this.waitForPageTransition(tabId, prevUrl, prevSig, 10000, this.runController.signal);
+            if (!transitioned && info?.optionUrlHint) {
+              const nextUrl = new URL(info.optionUrlHint, prevUrl).href;
+              await chrome.tabs.update(tabId, {url: nextUrl});
+              await this.waitForTabComplete(tabId, 15000, this.runController.signal);
+            }
+            state = await this.readLiveState(tabId, selectors);
+          }
+
+          const visitedKeys = new Set();
+          let epCountInSeason = 0;
+
+          while (!this.aborted) {
+            await this.waitIfPaused();
+
+            state = await this.readLiveState(tabId, selectors);
+            if (!state) {
+              break;
+            }
+
+            const currentEpIdx = state.episodes?.length ? state.currentEpisodeIndex : epCountInSeason;
+            const currentEpObj = state.episodes?.[currentEpIdx];
+            const epKey = `${seasonInfo.index}|${currentEpIdx}|${state.href}`;
+            if (visitedKeys.has(epKey)) {
+              break;
+            }
+            visitedKeys.add(epKey);
+
+            if (isFirstSelectedSeason && endEpisodeIndex !== null && currentEpIdx > endEpisodeIndex) {
+              break;
+            }
+            if (maxEpisodes > 0 && globalStats.processed >= maxEpisodes) {
+              break;
+            }
+
+            const episodeNum = currentEpObj ? extractNumber(currentEpObj.text, currentEpIdx + 1) : (currentEpIdx + 1);
+            const baseFilename = formatEpisodeFilename(filenameTemplate, {
+              series: seriesTitle,
+              seasonNum,
+              episodeNum,
+              seasonLabel: seasonInfo.text || `Saison ${seasonNum}`,
+              episodeLabel: currentEpObj?.text || `Episode ${episodeNum}`,
+              title: state.title || seriesTitle
+            });
+
+            const epTotalInSeason = state.episodes?.length || 0;
+            this.emit('global-progress', {
+              seasonIndex: sIdx + 1,
+              seasonTotal: selectedSeasons.length,
+              episodeIndex: currentEpIdx + 1,
+              episodeTotal: epTotalInSeason,
+              label: `${seasonInfo.text || `S${seasonNum}`} — ${baseFilename}`,
+              stats: {...globalStats}
+            });
+
+            const epId = `${sIdx}-${currentEpIdx}-${Date.now()}`;
+            this.currentEpController = new AbortController();
+            const epSignal = this.currentEpController.signal;
+
+            globalStats.processed += 1;
+            epCountInSeason += 1;
+
+            try {
+              // 1. Skip-if-exists check
+              if (skipExisting) {
+                const existingSize = await this.fileExistsNonEmpty(targetDir, baseFilename);
+                if (existingSize) {
+                  globalStats.skipped += 1;
+                  this.emit('episode-update', {
+                    id: epId,
+                    name: baseFilename,
+                    status: 'skipped',
+                    detail: `Déjà présent (${formatBytes(existingSize)})`
+                  });
+                  // Advance cleanly without clicking Play
+                }
+                else {
+                  await this.processSingleEpisode({
+                    tabId,
+                    targetDir,
+                    baseFilename,
+                    epId,
+                    epSignal,
+                    selectors,
+                    mirrorFallback,
+                    playRetries,
+                    streamTimeoutSec,
+                    closePopups,
+                    globalStats
+                  });
+                }
+              }
+              else {
+                await this.processSingleEpisode({
+                  tabId,
+                  targetDir,
+                  baseFilename,
+                  epId,
+                  epSignal,
+                  selectors,
+                  mirrorFallback,
+                  playRetries,
+                  streamTimeoutSec,
+                  closePopups,
+                  globalStats
+                });
+              }
+            }
+            catch (err) {
+              if (this.aborted || err?.message === 'SEASON_STOPPED') {
+                throw err;
+              }
+              if (err?.message === 'EPISODE_SKIPPED') {
+                globalStats.skipped += 1;
+                this.emit('episode-update', {
+                  id: epId,
+                  name: baseFilename,
+                  status: 'skipped',
+                  detail: 'Passé par l’utilisateur'
+                });
+              }
+              else {
+                globalStats.failed += 1;
+                this.emit('episode-update', {
+                  id: epId,
+                  name: baseFilename,
+                  status: 'error',
+                  detail: err?.message || 'Erreur inconnue'
+                });
+              }
+            }
+            finally {
+              this.currentEpController = null;
+            }
+
+            if (this.aborted) {
+              break;
+            }
+            if (isFirstSelectedSeason && endEpisodeIndex !== null && currentEpIdx >= endEpisodeIndex) {
+              break;
+            }
+            if (maxEpisodes > 0 && globalStats.processed >= maxEpisodes) {
+              break;
+            }
+
+            // Advance to next episode
+            const preAdvance = await this.readLiveState(tabId, selectors);
+            if (!preAdvance) {
+              break;
+            }
+            const canNextBtn = Boolean(preAdvance.nextEnabled);
+            const hasNextOption = preAdvance.episodes?.length > 0 && preAdvance.currentEpisodeIndex + 1 < preAdvance.episodes.length;
+
+            if (!canNextBtn && !hasNextOption) {
+              this.emit('log', {level: 'info', text: `Fin de ${seasonInfo.text || `Saison ${seasonNum}`}.`});
+              break;
+            }
+
+            if (delayBetweenEpisodesSec > 0) {
+              this.emit('status', {text: `Attente ${delayBetweenEpisodesSec}s avant l’épisode suivant...`});
+              await sleep(delayBetweenEpisodesSec * 1000, this.runController.signal);
+            }
+            await this.waitIfPaused();
+
+            const prevUrl = preAdvance.href;
+            const prevSig = preAdvance.domSignature;
+            let transitioned = false;
+
+            if (canNextBtn) {
+              this.emit('status', {text: 'Passage à l’épisode suivant...'});
+              const nextRes = await this.runInTab(tabId, 'clickNext', {nextDescriptor: selectors.next}, {allFrames: false});
+              if (nextRes[0]?.result?.clicked) {
+                transitioned = await this.waitForPageTransition(tabId, prevUrl, prevSig, 12000, this.runController.signal);
+              }
+            }
+            if (!transitioned && hasNextOption) {
+              const targetIdx = preAdvance.currentEpisodeIndex + 1;
+              const epRes = await this.runInTab(tabId, 'selectEpisode', {
+                episodeDescriptor: selectors.episode,
+                episodeIndex: targetIdx,
+                goDescriptor: selectors.go
+              }, {allFrames: false});
+              const info = epRes[0]?.result;
+              transitioned = await this.waitForPageTransition(tabId, prevUrl, prevSig, 12000, this.runController.signal);
+              if (!transitioned && info?.optionUrlHint) {
+                const nextUrl = new URL(info.optionUrlHint, prevUrl).href;
+                await chrome.tabs.update(tabId, {url: nextUrl});
+                await this.waitForTabComplete(tabId, 15000, this.runController.signal);
+                transitioned = true;
+              }
+            }
+            if (!transitioned) {
+              this.emit('log', {level: 'warn', text: 'Impossible de passer à l’épisode suivant (fin de saison ?).'});
+              break;
+            }
+          }
+
+          if (maxEpisodes > 0 && globalStats.processed >= maxEpisodes) {
+            break;
+          }
+        }
+
+        this.emit('state', {status: 'done', stats: {...globalStats}});
+      }
+      catch (e) {
+        if (this.aborted || e?.message === 'SEASON_STOPPED') {
+          this.emit('state', {status: 'stopped', stats: {...globalStats}});
+        }
+        else {
+          this.emit('state', {status: 'error', error: e?.message || String(e), stats: {...globalStats}});
+        }
+      }
+      finally {
+        this.disconnectMonitor();
+        this.running = false;
+        this.paused = false;
+        self.seasonRunning = false;
+        self.seasonAutoMode = false;
+        delete self.seasonAutoQuality;
+      }
+    }
+
+    async processSingleEpisode(ctx) {
+      const {
+        tabId,
+        targetDir,
+        baseFilename,
+        epId,
+        epSignal,
+        selectors,
+        mirrorFallback,
+        playRetries,
+        streamTimeoutSec,
+        closePopups,
+        globalStats
+      } = ctx;
+
+      this.emit('episode-update', {
+        id: epId,
+        name: baseFilename,
+        status: 'detecting',
+        detail: 'Recherche du flux vidéo...'
+      });
+
+      const stream = await this.captureStreamWithRetries({
+        tabId,
+        epId,
+        baseFilename,
+        epSignal,
+        selectors,
+        mirrorFallback,
+        playRetries,
+        streamTimeoutSec,
+        closePopups
+      });
+
+      if (!stream) {
+        throw Error('Aucun flux vidéo détecté.');
+      }
+
+      // Silence and pause video in tab so browser doesn't compete for bandwidth
+      await this.runInTab(tabId, 'pauseAndMuteMedia', null, {allFrames: true});
+
+      const defaultFormat = document.getElementById('default-format')?.value || 'mkv';
+      const ext = getStreamExtension(stream, defaultFormat);
+      const fullName = `${baseFilename}.${ext}`;
+
+      this.emit('episode-update', {
+        id: epId,
+        name: fullName,
+        status: 'downloading',
+        detail: 'Préparation du téléchargement...',
+        percent: 0
+      });
+
+      const referer = await this.resolveStreamReferer(tabId, stream);
+      const fileHandle = await targetDir.getFileHandle(fullName, {create: true});
+
+      // Apply Referer/Origin header rule & WakeLock
+      if (referer && /^https?:\/\//i.test(referer)) {
+        await self.refererNet?.add(referer);
+      }
+      for (const cb of (events?.before || [])) {
+        try {
+          await cb({url: stream.url, initiator: referer});
+        }
+        catch (e) {}
+      }
+
+      const autoOptions = {
+        auto: true,
+        signal: epSignal,
+        onProgress: p => {
+          const pct = Number.isFinite(p.percent) ? Math.max(0, Math.min(100, p.percent)) : 0;
+          const detail = p.totalSegments > 1 ?
+            `${pct.toFixed(1)}% [${p.current}/${p.totalSegments}] (${formatBytes(p.fetched)})` :
+            (p.totalBytes ? `${pct.toFixed(1)}% (${formatBytes(p.fetched)} / ${formatBytes(p.totalBytes)})` : formatBytes(p.fetched));
+          this.emit('episode-update', {
+            id: epId,
+            name: fullName,
+            status: 'downloading',
+            percent: pct,
+            detail
+          });
+        }
+      };
+
+      let result = null;
+      try {
+        if (isManifestStream(stream)) {
+          result = await self.seasonParse(stream.url, fileHandle, undefined, undefined, (segments, file, codec) => {
+            return self.seasonDownload(segments, file, codec, autoOptions);
+          });
+        }
+        else {
+          result = await self.seasonDownload([{uri: stream.url}], fileHandle, '', autoOptions);
+        }
+        this.downloadedUrls.add(stream.url);
+        globalStats.completed += 1;
+        this.emit('episode-update', {
+          id: epId,
+          name: fullName,
+          status: 'done',
+          percent: 100,
+          detail: result?.bytes ? `Terminé (${formatBytes(result.bytes)})` : 'Terminé'
+        });
+      }
+      finally {
+        for (const cb of (events?.after || [])) {
+          try {
+            await cb(true, false);
+          }
+          catch (e) {}
+        }
+        self.refererNet?.remove?.();
+      }
+    }
+
+    async captureStreamWithRetries({tabId, epId, baseFilename, epSignal, selectors, mirrorFallback, playRetries, streamTimeoutSec, closePopups}) {
+      const state = await this.readLiveState(tabId, selectors);
+      const mirrors = state?.mirrors || [];
+      const maxMirrors = (mirrorFallback && mirrors.length > 0) ? Math.min(mirrors.length, 4) : (mirrors.length > 0 ? 1 : 1);
+      const preferredMirrorText = selectors.mirror?.preferredText || '';
+
+      for (let mIdx = 0; mIdx < maxMirrors; mIdx += 1) {
+        if (epSignal.aborted) {
+          throw epSignal.reason || Error('EPISODE_SKIPPED');
+        }
+
+        await this.clearTabMediaStorage(tabId);
+
+        // Select mirror if needed (first mirror only if no iframe/video yet, or always on fallback)
+        const liveBefore = await this.readLiveState(tabId, selectors);
+        const needMirrorClick = selectors.mirror?.selector && (mIdx > 0 || (!liveBefore?.hasPlayerIframe && !liveBefore?.hasVideo));
+        if (needMirrorClick) {
+          this.emit('episode-update', {
+            id: epId,
+            name: baseFilename,
+            status: 'detecting',
+            detail: mIdx === 0 && preferredMirrorText ?
+              `Sélection du lecteur ${preferredMirrorText}...` :
+              `Sélection du lecteur ${mIdx + 1}/${maxMirrors}...`
+          });
+          if (closePopups) {
+            this.armPopupGuard(tabId, 2000);
+          }
+          await this.runInTab(tabId, 'selectMirror', {
+            mirrorDescriptor: selectors.mirror,
+            preferredText: mIdx === 0 ? preferredMirrorText : '',
+            fallbackIndex: mIdx === 0 && preferredMirrorText ? null : mIdx
+          }, {allFrames: false});
+          await sleep(2500, epSignal);
+        }
+
+        // Check CAPTCHA across all frames — NEVER attempt to bypass
+        const captcha = await this.detectCaptchaAllFrames(tabId);
+        if (captcha.detected) {
+          this.emit('episode-update', {
+            id: epId,
+            name: baseFilename,
+            status: 'manual',
+            detail: captcha.reason
+          });
+          const action = await this.waitForManualAction(tabId, captcha.reason, {allowAutoStreamResume: true, signal: epSignal});
+          if (action === 'stop') {
+            throw Error('SEASON_STOPPED');
+          }
+          if (action === 'skip') {
+            throw Error('EPISODE_SKIPPED');
+          }
+          if (action === 'stream-ready') {
+            const best = await this.waitForBestStream(tabId, {timeoutMs: 3000, settleMs: 1200, signal: epSignal});
+            if (best) {
+              return best;
+            }
+          }
+        }
+
+        // Play trigger retries
+        const perTryTimeoutMs = Math.max(4000, Math.round((streamTimeoutSec * 1000) / Math.max(1, playRetries)));
+        for (let attempt = 1; attempt <= playRetries; attempt += 1) {
+          if (epSignal.aborted) {
+            throw epSignal.reason || Error('EPISODE_SKIPPED');
+          }
+
+          if (closePopups) {
+            this.armPopupGuard(tabId, 2500);
+          }
+          await this.runInTab(tabId, 'triggerPlay', {
+            playDescriptor: selectors.play,
+            allowCenterFallback: attempt >= 2
+          }, {allFrames: true});
+
+          // Check again in case clicking Play revealed a CAPTCHA or started a stream
+          await sleep(500, epSignal);
+          const capAfter = await this.detectCaptchaAllFrames(tabId);
+          if (capAfter.detected) {
+            this.emit('episode-update', {
+              id: epId,
+              name: baseFilename,
+              status: 'manual',
+              detail: capAfter.reason
+            });
+            const action = await this.waitForManualAction(tabId, capAfter.reason, {allowAutoStreamResume: true, signal: epSignal});
+            if (action === 'stop') {
+              throw Error('SEASON_STOPPED');
+            }
+            if (action === 'skip') {
+              throw Error('EPISODE_SKIPPED');
+            }
+          }
+
+          this.emit('episode-update', {
+            id: epId,
+            name: baseFilename,
+            status: 'detecting',
+            detail: `Attente du flux (tentative ${attempt}/${playRetries})...`
+          });
+
+          const found = await this.waitForBestStream(tabId, {
+            timeoutMs: perTryTimeoutMs,
+            settleMs: 1800,
+            signal: epSignal
+          });
+          if (found) {
+            return found;
+          }
+        }
+      }
+
+      // Final fallback: ask user to intervene manually before giving up
+      this.emit('episode-update', {
+        id: epId,
+        name: baseFilename,
+        status: 'manual',
+        detail: 'Flux introuvable — lancez la lecture manuellement.'
+      });
+      const manual = await this.waitForManualAction(
+        tabId,
+        `Aucun flux détecté pour "${baseFilename}". Lancez la lecture dans l’onglet ou cliquez sur Passer.`,
+        {allowAutoStreamResume: true, signal: epSignal}
+      );
+      if (manual === 'stop') {
+        throw Error('SEASON_STOPPED');
+      }
+      if (manual === 'skip') {
+        throw Error('EPISODE_SKIPPED');
+      }
+      return await this.waitForBestStream(tabId, {timeoutMs: 8000, settleMs: 1500, signal: epSignal});
+    }
+  }
+
+  self.SeasonOrchestrator = SeasonOrchestrator;
+}
