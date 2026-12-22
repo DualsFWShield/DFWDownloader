@@ -256,8 +256,12 @@
       this.aborted = false;
       this.pauseResolvers = [];
       this.manualResolvers = [];
-      this.currentEpController = null;
+      this.captureController = null;
       this.runController = null;
+      this.activeDownloads = new Map(); // epId -> { id, name, controller, promise, percent, detail, muxed, fileKey }
+      this.inFlightFiles = new Set(); // lowercase "${sIdx}|${baseFilename}"
+      this.slotWaiters = [];
+      this.currentConcurrency = 1;
       this.monitorPort = null;
       this.watchedTabId = null;
       this.capturedStreams = [];
@@ -688,7 +692,7 @@
     }
 
     skipCurrentEpisode() {
-      this.currentEpController?.abort(Error('EPISODE_SKIPPED'));
+      this.captureController?.abort(Error('EPISODE_SKIPPED'));
       while (this.manualResolvers.length) {
         this.manualResolvers.shift()('skip');
       }
@@ -697,17 +701,80 @@
       }
     }
 
+    cancelDownload(epId) {
+      const job = this.activeDownloads.get(epId);
+      if (job) {
+        job.controller.abort(Error('EPISODE_SKIPPED'));
+      }
+    }
+
+    notifySlotFree() {
+      while (this.slotWaiters.length) {
+        this.slotWaiters.shift()();
+      }
+    }
+
+    async waitForDownloadSlot(limit) {
+      while (this.activeDownloads.size >= limit && !this.aborted) {
+        this.emit('status', {
+          text: `${this.activeDownloads.size}/${limit} téléchargements en cours — attente d’une place libre...`
+        });
+        await new Promise(resolve => {
+          let settled = false;
+          const finish = () => {
+            if (!settled) {
+              settled = true;
+              this.runController?.signal?.removeEventListener('abort', finish);
+              resolve();
+            }
+          };
+          this.slotWaiters.push(finish);
+          if (this.runController?.signal?.aborted) {
+            finish();
+          }
+          else {
+            this.runController?.signal?.addEventListener('abort', finish, {once: true});
+          }
+        });
+      }
+      if (this.aborted) {
+        throw Error('SEASON_STOPPED');
+      }
+      await this.waitIfPaused();
+    }
+
+    emitActiveDownloads() {
+      const items = [...this.activeDownloads.values()].map(({id, name, percent, detail, muxed}) => ({
+        id,
+        name,
+        percent: Number.isFinite(percent) ? percent : 0,
+        detail: detail || '',
+        muxed: Boolean(muxed)
+      }));
+      this.emit('active-downloads', {
+        items,
+        limit: this.currentConcurrency || 1
+      });
+    }
+
     stop() {
       this.aborted = true;
       this.paused = false;
-      this.currentEpController?.abort(Error('SEASON_STOPPED'));
+      this.captureController?.abort(Error('SEASON_STOPPED'));
       this.runController?.abort(Error('SEASON_STOPPED'));
+      for (const job of this.activeDownloads.values()) {
+        try {
+          job.controller.abort(Error('SEASON_STOPPED'));
+        }
+        catch (e) {}
+      }
       while (this.pauseResolvers.length) {
         this.pauseResolvers.shift()();
       }
       while (this.manualResolvers.length) {
         this.manualResolvers.shift()('stop');
       }
+      this.notifySlotFree();
     }
 
     async waitIfPaused() {
@@ -1046,6 +1113,9 @@
       this.runController = new AbortController();
       this.downloadedUrls.clear();
       this.capturedStreams = [];
+      this.activeDownloads.clear();
+      this.inFlightFiles.clear();
+      this.slotWaiters = [];
 
       self.seasonRunning = true;
       self.seasonAutoMode = true;
@@ -1065,11 +1135,15 @@
         closePopups = true,
         mirrorFallback = true,
         cloudflareWaitSec = 15,
-        playRetries = 4,
+        playRetries = 6,
         streamTimeoutSec = 30,
         delayBetweenEpisodesSec = 2,
+        concurrency = 5,
         selectors = {}
       } = config;
+
+      const maxConcurrent = Math.max(1, Math.min(8, Math.floor(Number(concurrency) || 5)));
+      this.currentConcurrency = maxConcurrent;
 
       try {
         this.blockedFn = await network.blocked();
@@ -1079,7 +1153,9 @@
       }
 
       this.ensureMonitorPort(tabId);
+      self.wakeLockControl?.acquireIfEnabled?.();
       this.emit('state', {status: 'running'});
+      this.emitActiveDownloads();
 
       const globalStats = {
         completed: 0,
@@ -1254,56 +1330,68 @@
             });
 
             const epId = `${sIdx}-${currentEpIdx}-${Date.now()}`;
-            this.currentEpController = new AbortController();
-            const epSignal = this.currentEpController.signal;
+            const fileKey = `${sIdx}|${baseFilename.toLowerCase()}`;
 
             globalStats.processed += 1;
             epCountInSeason += 1;
 
             try {
-              // 1. Skip-if-exists check
+              // 1. Skip-if-exists (or already downloading in flight) check
               if (skipExisting) {
-                const existingSize = await this.fileExistsNonEmpty(targetDir, baseFilename);
-                if (existingSize) {
+                if (this.inFlightFiles.has(fileKey)) {
                   globalStats.skipped += 1;
                   this.emit('episode-update', {
                     id: epId,
                     name: baseFilename,
                     status: 'skipped',
-                    detail: `Déjà présent (${formatBytes(existingSize)})`
+                    detail: 'Déjà en cours de téléchargement'
                   });
-                  // Advance cleanly without clicking Play
                 }
                 else {
-                  await this.processSingleEpisode({
-                    tabId,
-                    targetDir,
-                    baseFilename,
-                    epId,
-                    epSignal,
-                    selectors,
-                    mirrorFallback,
-                    cloudflareWaitSec,
-                    playRetries,
-                    streamTimeoutSec,
-                    closePopups,
-                    globalStats
-                  });
+                  const existingSize = await this.fileExistsNonEmpty(targetDir, baseFilename);
+                  if (existingSize) {
+                    globalStats.skipped += 1;
+                    this.emit('episode-update', {
+                      id: epId,
+                      name: baseFilename,
+                      status: 'skipped',
+                      detail: `Déjà présent (${formatBytes(existingSize)})`
+                    });
+                    // Advance cleanly without clicking Play
+                  }
+                  else {
+                    await this.queueOrRunEpisode({
+                      tabId,
+                      targetDir,
+                      baseFilename,
+                      fileKey,
+                      epId,
+                      selectors,
+                      mirrorFallback,
+                      cloudflareWaitSec,
+                      playRetries,
+                      streamTimeoutSec,
+                      closePopups,
+                      maxConcurrent,
+                      globalStats
+                    });
+                  }
                 }
               }
               else {
-                await this.processSingleEpisode({
+                await this.queueOrRunEpisode({
                   tabId,
                   targetDir,
                   baseFilename,
+                  fileKey,
                   epId,
-                  epSignal,
                   selectors,
                   mirrorFallback,
                   cloudflareWaitSec,
                   playRetries,
                   streamTimeoutSec,
                   closePopups,
+                  maxConcurrent,
                   globalStats
                 });
               }
@@ -1332,7 +1420,7 @@
               }
             }
             finally {
-              this.currentEpController = null;
+              this.captureController = null;
             }
 
             if (this.aborted) {
@@ -1436,6 +1524,16 @@
           }
         }
 
+        // Drain remaining in-flight parallel downloads before finishing
+        if (this.activeDownloads.size > 0) {
+          if (!this.aborted) {
+            this.emit('status', {
+              text: `Finalisation de ${this.activeDownloads.size} téléchargement(s) en cours...`
+            });
+          }
+          await Promise.allSettled([...this.activeDownloads.values()].map(d => d.promise));
+        }
+
         this.emit('state', {status: 'done', stats: {...globalStats}});
       }
       catch (e) {
@@ -1447,6 +1545,21 @@
         }
       }
       finally {
+        if (this.activeDownloads.size > 0) {
+          for (const job of this.activeDownloads.values()) {
+            try {
+              job.controller.abort(Error('SEASON_STOPPED'));
+            }
+            catch (e) {}
+          }
+          await Promise.allSettled([...this.activeDownloads.values()].map(d => d.promise));
+        }
+        await self.refererNet?.removeAllScoped?.();
+        self.wakeLockControl?.release?.();
+        this.activeDownloads.clear();
+        this.inFlightFiles.clear();
+        this.slotWaiters = [];
+        this.emitActiveDownloads();
         this.disconnectMonitor();
         this.running = false;
         this.paused = false;
@@ -1456,7 +1569,62 @@
       }
     }
 
-    async processSingleEpisode(ctx) {
+    async queueOrRunEpisode(ctx) {
+      const {maxConcurrent} = ctx;
+
+      // Apply backpressure before capturing stream so stream tokens stay fresh
+      if (maxConcurrent > 1) {
+        await this.waitForDownloadSlot(maxConcurrent);
+      }
+
+      this.captureController = new AbortController();
+      const captured = await this.captureEpisodeStream({
+        ...ctx,
+        epSignal: this.captureController.signal
+      });
+      this.captureController = null;
+
+      // Register immediately so next episode never re-captures the same URL or file
+      this.downloadedUrls.add(captured.stream.url);
+      if (captured.siblingAudioUrl) {
+        this.downloadedUrls.add(captured.siblingAudioUrl);
+      }
+      this.inFlightFiles.add(ctx.fileKey);
+
+      const downloadController = new AbortController();
+      const jobRecord = {
+        id: ctx.epId,
+        name: captured.fullName,
+        controller: downloadController,
+        promise: null,
+        percent: 0,
+        detail: 'Démarrage...',
+        muxed: Boolean(captured.siblingAudioUrl),
+        fileKey: ctx.fileKey
+      };
+      this.activeDownloads.set(ctx.epId, jobRecord);
+      const dlPromise = this.runEpisodeDownload({
+        epId: ctx.epId,
+        fullName: captured.fullName,
+        fileKey: ctx.fileKey,
+        stream: captured.stream,
+        capturedUrls: captured.capturedUrls,
+        siblingAudioUrl: captured.siblingAudioUrl,
+        referer: captured.referer,
+        fileHandle: captured.fileHandle,
+        maxConcurrent,
+        downloadController,
+        globalStats: ctx.globalStats
+      });
+      jobRecord.promise = dlPromise;
+      this.emitActiveDownloads();
+
+      if (maxConcurrent <= 1) {
+        await dlPromise;
+      }
+    }
+
+    async captureEpisodeStream(ctx) {
       const {
         tabId,
         targetDir,
@@ -1468,8 +1636,7 @@
         cloudflareWaitSec,
         playRetries,
         streamTimeoutSec,
-        closePopups,
-        globalStats
+        closePopups
       } = ctx;
 
       this.emit('episode-update', {
@@ -1496,6 +1663,11 @@
         throw Error('Aucun flux vidéo détecté.');
       }
 
+      const capturedUrls = this.capturedStreams.map(s => s.url).filter(Boolean);
+      const siblingAudioUrl = isManifestStream(stream) ?
+        (self.StreamMuxer?.findPairedAudioUrl?.(stream.url, capturedUrls) || null) :
+        null;
+
       // Silence and pause video in tab so browser doesn't compete for bandwidth
       await this.runInTab(tabId, 'pauseAndMuteMedia', null, {allFrames: true});
 
@@ -1514,25 +1686,54 @@
       const referer = await this.resolveStreamReferer(tabId, stream);
       const fileHandle = await targetDir.getFileHandle(fullName, {create: true});
 
-      // Apply Referer/Origin header rule & WakeLock
+      return {
+        stream,
+        capturedUrls,
+        siblingAudioUrl,
+        referer,
+        fullName,
+        fileHandle
+      };
+    }
+
+    async runEpisodeDownload(job) {
+      const {
+        epId,
+        fullName,
+        fileKey,
+        stream,
+        siblingAudioUrl,
+        referer,
+        fileHandle,
+        maxConcurrent,
+        downloadController,
+        globalStats
+      } = job;
+
+      const perEpisodeThreads = maxConcurrent >= 3 ? 2 : (maxConcurrent === 2 ? 3 : null);
+      const targetUrls = [stream.url, ...(siblingAudioUrl ? [siblingAudioUrl] : [])];
+
       if (referer && /^https?:\/\//i.test(referer)) {
-        await self.refererNet?.add(referer);
-      }
-      for (const cb of (events?.before || [])) {
-        try {
-          await cb({url: stream.url, initiator: referer});
-        }
-        catch (e) {}
+        await self.refererNet?.addScoped?.(epId, targetUrls, referer);
       }
 
       const autoOptions = {
         auto: true,
-        signal: epSignal,
+        signal: downloadController.signal,
+        ...(perEpisodeThreads ? {threads: perEpisodeThreads} : {}),
         onProgress: p => {
           const pct = Number.isFinite(p.percent) ? Math.max(0, Math.min(100, p.percent)) : 0;
           const detail = p.totalSegments > 1 ?
             `${pct.toFixed(1)}% [${p.current}/${p.totalSegments}] (${formatBytes(p.fetched)})` :
             (p.totalBytes ? `${pct.toFixed(1)}% (${formatBytes(p.fetched)} / ${formatBytes(p.totalBytes)})` : formatBytes(p.fetched));
+          const active = this.activeDownloads.get(epId);
+          if (active) {
+            active.percent = pct;
+            active.detail = detail;
+            if (p.muxed) {
+              active.muxed = true;
+            }
+          }
           this.emit('episode-update', {
             id: epId,
             name: fullName,
@@ -1540,19 +1741,53 @@
             percent: pct,
             detail
           });
+          this.emitActiveDownloads();
+        }
+      };
+
+      const ensureSegmentReferer = async (segments, muxInfo) => {
+        if (!referer || !/^https?:\/\//i.test(referer)) {
+          return;
+        }
+        const extraUrls = [];
+        if (segments?.[0]?.uri) {
+          extraUrls.push(segments[0].uri);
+        }
+        if (muxInfo?.audioSegments?.[0]?.uri) {
+          extraUrls.push(muxInfo.audioSegments[0].uri);
+        }
+        const newUrls = [];
+        const knownHosts = new Set();
+        for (const raw of targetUrls) {
+          try {
+            knownHosts.add(new URL(raw).hostname.toLowerCase());
+          }
+          catch (e) {}
+        }
+        for (const raw of extraUrls) {
+          try {
+            const h = new URL(raw).hostname.toLowerCase();
+            if (h && !knownHosts.has(h)) {
+              knownHosts.add(h);
+              newUrls.push(raw);
+            }
+          }
+          catch (e) {}
+        }
+        if (newUrls.length) {
+          targetUrls.push(...newUrls);
+          await self.refererNet?.addScoped?.(epId, targetUrls, referer);
         }
       };
 
       let result = null;
       try {
         if (isManifestStream(stream)) {
-          const capturedUrls = this.capturedStreams.map(s => s.url).filter(Boolean);
-          const siblingAudioUrl = self.StreamMuxer?.findPairedAudioUrl?.(stream.url, capturedUrls) || null;
           result = await self.seasonParse(stream.url, fileHandle, undefined, undefined, async (segments, file, codec, muxInfo) => {
             let effectiveMux = muxInfo || null;
             if (!effectiveMux?.audioSegments?.length && siblingAudioUrl && typeof m3u8Parser !== 'undefined') {
               try {
-                const ar = await fetch(siblingAudioUrl);
+                const ar = await fetch(siblingAudioUrl, {signal: downloadController.signal});
                 if (ar.ok) {
                   const ap = new m3u8Parser.Parser();
                   ap.push(await ar.text());
@@ -1565,13 +1800,13 @@
               }
               catch (e) {}
             }
+            await ensureSegmentReferer(segments, effectiveMux);
             return self.seasonDownload(segments, file, codec, autoOptions, effectiveMux);
           });
         }
         else {
           result = await self.seasonDownload([{uri: stream.url}], fileHandle, '', autoOptions);
         }
-        this.downloadedUrls.add(stream.url);
         globalStats.completed += 1;
         const tag = result?.muxed ? ' [V+A]' : '';
         this.emit('episode-update', {
@@ -1581,22 +1816,51 @@
           percent: 100,
           detail: result?.bytes ? `Terminé${tag} (${formatBytes(result.bytes)})` : `Terminé${tag}`
         });
+        this.emit('global-stats', {stats: {...globalStats}});
+      }
+      catch (err) {
+        if (this.aborted || err?.message === 'SEASON_STOPPED') {
+          this.emit('episode-update', {
+            id: epId,
+            name: fullName,
+            status: 'skipped',
+            detail: 'Arrêté'
+          });
+        }
+        else if (err?.message === 'EPISODE_SKIPPED') {
+          globalStats.skipped += 1;
+          this.emit('episode-update', {
+            id: epId,
+            name: fullName,
+            status: 'skipped',
+            detail: 'Annulé par l’utilisateur'
+          });
+          this.emit('global-stats', {stats: {...globalStats}});
+        }
+        else {
+          globalStats.failed += 1;
+          this.emit('episode-update', {
+            id: epId,
+            name: fullName,
+            status: 'error',
+            detail: err?.message || 'Erreur inconnue'
+          });
+          this.emit('global-stats', {stats: {...globalStats}});
+        }
       }
       finally {
-        for (const cb of (events?.after || [])) {
-          try {
-            await cb(true, false);
-          }
-          catch (e) {}
-        }
-        self.refererNet?.remove?.();
+        this.activeDownloads.delete(epId);
+        this.inFlightFiles.delete(fileKey);
+        await self.refererNet?.removeScoped?.(epId);
+        this.emitActiveDownloads();
+        this.notifySlotFree();
       }
     }
 
-    async captureStreamWithRetries({tabId, epId, baseFilename, epSignal, selectors, mirrorFallback, cloudflareWaitSec = 15, playRetries = 4, streamTimeoutSec = 30, closePopups}) {
+    async captureStreamWithRetries({tabId, epId, baseFilename, epSignal, selectors, mirrorFallback, cloudflareWaitSec = 15, playRetries = 6, streamTimeoutSec = 30, closePopups}) {
       const state = await this.readLiveState(tabId, selectors);
       const mirrors = state?.mirrors || [];
-      const maxMirrors = (mirrorFallback && mirrors.length > 0) ? Math.min(mirrors.length, 4) : (mirrors.length > 0 ? 1 : 1);
+      const maxMirrors = (mirrorFallback && mirrors.length > 0) ? Math.min(mirrors.length, 8) : (mirrors.length > 0 ? 1 : 1);
       const preferredMirrorText = selectors.mirror?.preferredText || '';
 
       const handleCaptchaPassively = async reason => {
@@ -1685,25 +1949,49 @@
           }
         }
 
-        // Play trigger retries (plus grace waits while embed iframe finishes mounting)
-        const perTryTimeoutMs = Math.max(4500, Math.round((streamTimeoutSec * 1000) / Math.max(1, playRetries)));
+        // Adaptive multi-click Play loop (handles 2-3 click shield overlays, top-gate -> iframe, and dead-mirror fast-skip)
+        const mirrorDeadline = Date.now() + Math.max(12000, streamTimeoutSec * 1000);
+        const hasFreshStream = () => this.capturedStreams.some(s => s.score >= 60 && !this.downloadedUrls.has(s.url));
         let mountWaits = 0;
+        let topGateClicks = 0;
+
         for (let attempt = 1; attempt <= playRetries; attempt += 1) {
           if (epSignal.aborted) {
             throw epSignal.reason || Error('EPISODE_SKIPPED');
           }
 
           if (closePopups) {
-            this.armPopupGuard(tabId, 2500);
+            this.armPopupGuard(tabId, 3500);
           }
           const playRes = await this.runInTab(tabId, 'triggerPlay', {
             playDescriptor: selectors.play,
-            allowCenterFallback: attempt >= 2
+            allowCenterFallback: true,
+            attempt
           }, {allFrames: true});
-          const clickedAny = playRes.some(r => r.result?.clicked);
+
+          const embedResults = playRes.filter(r => r.result && r.result.isTop === false);
+          const deadHit = embedResults.find(r => r.result?.deadPlayer);
+          const alreadyPlaying = playRes.some(r => r.result?.alreadyPlaying);
+          const clickedEmbed = embedResults.some(r => r.result?.clicked);
+          const clickedTop = playRes.some(r => r.result?.isTop && r.result?.clicked);
+          const overlayHit = embedResults.some(r => r.result?.overlayHit);
+
+          // Fast skip when embed iframe explicitly reports deleted/unavailable video
+          if (deadHit && !alreadyPlaying && !hasFreshStream()) {
+            await sleep(600, epSignal);
+            if (!hasFreshStream()) {
+              this.emit('episode-update', {
+                id: epId,
+                name: baseFilename,
+                status: 'detecting',
+                detail: `Lecteur indisponible (${deadHit.result.reason}) — lecteur suivant...`
+              });
+              break;
+            }
+          }
 
           // Check again in case clicking Play revealed a Cloudflare challenge
-          await sleep(500, epSignal);
+          await sleep(450, epSignal);
           const capAfter = await this.detectCaptchaAllFrames(tabId);
           if (capAfter.detected) {
             const outcome = await handleCaptchaPassively(capAfter.reason);
@@ -1718,7 +2006,26 @@
             continue;
           }
 
-          if (!clickedAny && mountWaits < 2 && !this.capturedStreams.some(s => s.score >= 60 && !this.downloadedUrls.has(s.url))) {
+          // Top-frame gate button (e.g. #click_me) clicked to reveal embed iframe
+          if (clickedTop && !clickedEmbed && !alreadyPlaying && topGateClicks < 2) {
+            topGateClicks += 1;
+            this.emit('episode-update', {
+              id: epId,
+              name: baseFilename,
+              status: 'detecting',
+              detail: 'Ouverture du lecteur...'
+            });
+            await sleep(1200, epSignal);
+            const quickFound = await this.waitForBestStream(tabId, {timeoutMs: 1000, settleMs: 800, signal: epSignal});
+            if (quickFound) {
+              return quickFound;
+            }
+            attempt -= 1;
+            continue;
+          }
+
+          // Wait briefly if neither top gate nor iframe Play is mounted yet
+          if (!clickedEmbed && !clickedTop && !alreadyPlaying && mountWaits < 3 && !hasFreshStream()) {
             mountWaits += 1;
             this.emit('episode-update', {
               id: epId,
@@ -1726,25 +2033,72 @@
               status: 'detecting',
               detail: 'Attente du chargement du lecteur...'
             });
-            await sleep(1500, epSignal);
+            await sleep(1400, epSignal);
             attempt -= 1;
             continue;
           }
 
-          this.emit('episode-update', {
-            id: epId,
-            name: baseFilename,
-            status: 'detecting',
-            detail: `Attente du flux (tentative ${attempt}/${playRetries})...`
-          });
+          const remainingMs = Math.max(1500, mirrorDeadline - Date.now());
+          let probeMs;
+          if (overlayHit && !alreadyPlaying && attempt < playRetries) {
+            probeMs = Math.min(1400, remainingMs);
+            this.emit('episode-update', {
+              id: epId,
+              name: baseFilename,
+              status: 'detecting',
+              detail: `Overlay fermé (${attempt}/${playRetries}) — clic suivant...`
+            });
+          }
+          else if (!alreadyPlaying && attempt <= 3 && attempt < playRetries) {
+            probeMs = Math.min(2300, remainingMs);
+            this.emit('episode-update', {
+              id: epId,
+              name: baseFilename,
+              status: 'detecting',
+              detail: `Attente du flux (clic ${attempt}/${playRetries})...`
+            });
+          }
+          else {
+            probeMs = Math.min(
+              Math.max(4000, Math.round((streamTimeoutSec * 1000) / Math.max(2, playRetries - 1))),
+              remainingMs
+            );
+            this.emit('episode-update', {
+              id: epId,
+              name: baseFilename,
+              status: 'detecting',
+              detail: `Attente du flux (tentative ${attempt}/${playRetries})...`
+            });
+          }
 
           const found = await this.waitForBestStream(tabId, {
-            timeoutMs: perTryTimeoutMs,
-            settleMs: 1800,
+            timeoutMs: probeMs,
+            settleMs: overlayHit ? 900 : 1800,
             signal: epSignal
           });
           if (found) {
             return found;
+          }
+
+          // If playback or buffering already started during a short probe, wait longer instead of clicking again
+          if (!overlayHit && attempt <= 3 && attempt < playRetries && Date.now() < mirrorDeadline) {
+            const playbackRes = await this.runInTab(tabId, 'getMediaPlaybackState', null, {allFrames: true});
+            const isActive = playbackRes.some(r => r.result?.playing || r.result?.buffering);
+            if (isActive) {
+              const extWait = Math.min(6000, Math.max(1500, mirrorDeadline - Date.now()));
+              const extFound = await this.waitForBestStream(tabId, {
+                timeoutMs: extWait,
+                settleMs: 1800,
+                signal: epSignal
+              });
+              if (extFound) {
+                return extFound;
+              }
+            }
+          }
+
+          if (Date.now() >= mirrorDeadline && attempt < playRetries) {
+            break;
           }
         }
       }

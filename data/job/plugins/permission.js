@@ -62,9 +62,19 @@ events.before.add(() => {
 });
 events.after.add(release);
 
+self.wakeLockControl = {
+  acquireIfEnabled() {
+    if (power?.checked) {
+      return request();
+    }
+  },
+  release
+};
+
 // the wake lock is released when the tab is hidden; re-acquire it on return
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && power.checked && document.body.dataset.mode === 'download') {
+  if (document.visibilityState === 'visible' && power.checked &&
+    (document.body.dataset.mode === 'download' || self.seasonRunning)) {
     request();
   }
 });

@@ -118,6 +118,7 @@
             <span id="sp-ep-detail" class="tabular">-</span>
           </div>
           <progress id="sp-ep-progress" value="0" max="100"></progress>
+          <div id="sp-active-downloads" class="sp-active-downloads" hidden></div>
         </div>
       </section>
 
@@ -155,6 +156,10 @@
           <label class="sp-field sp-field-num">
             <span>Fin (0 = fin)</span>
             <input type="number" id="sp-end-ep" min="0" value="0">
+          </label>
+          <label class="sp-field sp-field-num" title="Nombre d'épisodes téléchargés simultanément (1 à 8, défaut : 5)">
+            <span>Parallèle</span>
+            <input type="number" id="sp-concurrency" min="1" max="8" value="5">
           </label>
         </div>
 
@@ -212,7 +217,7 @@
             </label>
             <label class="sp-field">
               <span>Tentatives Play par lecteur</span>
-              <input type="number" id="sp-play-retries" min="1" max="8" value="4">
+              <input type="number" id="sp-play-retries" min="1" max="12" value="6">
             </label>
             <label class="sp-field">
               <span>Délai entre épisodes (s)</span>

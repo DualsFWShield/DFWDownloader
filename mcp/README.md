@@ -36,7 +36,7 @@ Toutes les erreurs retournent un format unifié :
 | `download_media` | `download-media` | `queued` | Ouvre la fenêtre de téléchargement avec une liste d'URLs ou d'objets `{url, initiator}`. |
 | `inspect_season_page` | `inspect-season-page` | `season-inspected` | Inspecte tous les frames d'une page série (saisons, épisodes, `Play`, `Épisode suivant`, `GO`, miroirs, profil sauvegardé et présence passive de CAPTCHA). |
 | `manage_season_profile` | `manage-season-profile` | `season-profile` | Lit, liste, met à jour ou réinitialise les profils de sélecteurs par domaine (`season-profiles`). |
-| `open_season_downloader` | `open-season-downloader` | `season-opened` | Ouvre l'onglet **Téléchargement Saison / Auto** pré-rempli (saisons, plage d'épisodes, modèle de nom, qualité, sélecteurs). |
+| `open_season_downloader` | `open-season-downloader` | `season-opened` | Ouvre l'onglet **Téléchargement Saison / Auto** pré-rempli (saisons, plage d'épisodes, téléchargements parallèles, modèle de nom, qualité, sélecteurs). |
 | `pilot_season_page` | `pilot-season-page` | `season-action-result` | Exécute une action DOM unitaire (`read-state`, `select-season`, `select-episode`, `click-next`, `select-mirror`, `trigger-play`, `pause-media`, `highlight`). |
 
 ## Exemples d'utilisation
@@ -98,6 +98,7 @@ Actions supportées : `list`, `get`, `set`, `reset`.
   "seasons": "all",
   "startEpisode": 1,
   "endEpisode": 12,
+  "concurrency": 5,
   "quality": "highest",
   "useSubfolders": true,
   "skipExisting": true,

@@ -178,24 +178,40 @@
   });
 
   chrome.tabs.onCreated.addListener(tab => {
-    const openerId = tab.openerTabId;
-    if (!openerId || !popupGuards.has(openerId)) {
+    const now = Date.now();
+    for (const [id, exp] of popupGuards.entries()) {
+      if (now > exp) {
+        popupGuards.delete(id);
+      }
+    }
+    if (popupGuards.size === 0) {
       return;
     }
-    const expiresAt = popupGuards.get(openerId);
-    if (Date.now() > expiresAt) {
-      popupGuards.delete(openerId);
-      return;
-    }
-    if (tab.id === openerId) {
-      return;
-    }
+
     const url = tab.pendingUrl || tab.url || '';
     if (url.startsWith('chrome-extension://') || url.startsWith('moz-extension://')) {
       return;
     }
-    chrome.tabs.remove(tab.id).catch(() => {});
-    chrome.tabs.update(openerId, {active: true}).catch(() => {});
+
+    // Case 1: popup linked directly via openerTabId
+    const openerId = tab.openerTabId;
+    if (openerId && popupGuards.has(openerId)) {
+      if (tab.id === openerId) {
+        return;
+      }
+      chrome.tabs.remove(tab.id).catch(() => {});
+      chrome.tabs.update(openerId, {active: true}).catch(() => {});
+      return;
+    }
+
+    // Case 2: noopener popunder (window.open(..., '_blank', 'noopener') or rel="noopener")
+    if (!openerId && /^https?:\/\//i.test(url)) {
+      const guardedTabId = popupGuards.keys().next().value;
+      if (guardedTabId && tab.id !== guardedTabId) {
+        chrome.tabs.remove(tab.id).catch(() => {});
+        chrome.tabs.update(guardedTabId, {active: true}).catch(() => {});
+      }
+    }
   });
 
   /* Action context menu entry */
@@ -525,7 +541,7 @@
       if (cmd === 'open-season-downloader') {
         const preset = {};
         const presetKeys = [
-          'seasons', 'startEpisode', 'endEpisode', 'maxEpisodes',
+          'seasons', 'startEpisode', 'endEpisode', 'maxEpisodes', 'concurrency',
           'seriesTitle', 'filenameTemplate', 'quality',
           'useSubfolders', 'skipExisting', 'closePopups', 'mirrorFallback'
         ];

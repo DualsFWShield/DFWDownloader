@@ -54,6 +54,7 @@
     filenameTemplate: document.getElementById('sp-filename-template'),
     startEp: document.getElementById('sp-start-ep'),
     endEp: document.getElementById('sp-end-ep'),
+    concurrency: document.getElementById('sp-concurrency'),
     quality: document.getElementById('sp-quality'),
     filenamePreview: document.getElementById('sp-filename-preview'),
     subfolders: document.getElementById('sp-subfolders'),
@@ -76,6 +77,7 @@
     epLabel: document.getElementById('sp-ep-label'),
     epDetail: document.getElementById('sp-ep-detail'),
     epProgress: document.getElementById('sp-ep-progress'),
+    activeDownloads: document.getElementById('sp-active-downloads'),
     log: document.getElementById('sp-log'),
     btnClearLog: document.getElementById('sp-clear-log')
   };
@@ -86,6 +88,75 @@
   let jobWindowId = null;
   let pendingPreset = null;
   const logRows = new Map();
+  const activeRows = new Map(); // epId -> { row, nameEl, metaEl, barEl }
+  let activeHeaderEl = null;
+
+  const renderActiveDownloads = (items = [], limit = 5) => {
+    if (!els.activeDownloads) {
+      return;
+    }
+    if (!items.length) {
+      activeRows.clear();
+      activeHeaderEl = null;
+      els.activeDownloads.textContent = '';
+      els.activeDownloads.hidden = true;
+      return;
+    }
+    els.activeDownloads.hidden = false;
+    if (!activeHeaderEl) {
+      activeHeaderEl = document.createElement('div');
+      activeHeaderEl.className = 'sp-active-header';
+      els.activeDownloads.prepend(activeHeaderEl);
+    }
+    activeHeaderEl.textContent = `Téléchargements actifs (${items.length}/${limit})`;
+
+    const liveIds = new Set(items.map(it => it.id));
+    for (const [id, entry] of activeRows.entries()) {
+      if (!liveIds.has(id)) {
+        entry.row.remove();
+        activeRows.delete(id);
+      }
+    }
+
+    for (const item of items) {
+      let entry = activeRows.get(item.id);
+      if (!entry) {
+        const row = document.createElement('div');
+        row.className = 'sp-active-item';
+
+        const nameEl = document.createElement('span');
+        nameEl.className = 'sp-active-name';
+
+        const metaEl = document.createElement('span');
+        metaEl.className = 'sp-active-meta';
+
+        const barEl = document.createElement('progress');
+        barEl.className = 'sp-active-bar';
+        barEl.max = 100;
+        barEl.value = 0;
+
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'sp-active-cancel';
+        cancelBtn.textContent = '✕';
+        cancelBtn.title = 'Annuler ce téléchargement';
+        cancelBtn.addEventListener('click', () => orchestrator.cancelDownload(item.id));
+
+        row.appendChild(nameEl);
+        row.appendChild(metaEl);
+        row.appendChild(barEl);
+        row.appendChild(cancelBtn);
+        els.activeDownloads.appendChild(row);
+
+        entry = {row, nameEl, metaEl, barEl};
+        activeRows.set(item.id, entry);
+      }
+      entry.nameEl.textContent = item.muxed ? `${item.name} [V+A]` : item.name;
+      entry.nameEl.title = item.name;
+      entry.metaEl.textContent = item.detail || `${Math.round(item.percent || 0)}%`;
+      entry.barEl.value = Math.max(0, Math.min(100, Number(item.percent) || 0));
+    }
+  };
 
   const stopBeforeUnload = e => {
     e.preventDefault();
@@ -335,6 +406,7 @@
     else {
       removeEventListener('beforeunload', stopBeforeUnload);
       els.manualBanner.hidden = true;
+      renderActiveDownloads([], 0);
       if (status === 'done') {
         els.statusText.textContent = 'Terminé.';
         document.title = 'Téléchargement Saison terminé';
@@ -388,15 +460,28 @@
       els.globalProgress.value = Math.min(els.globalProgress.max, evt.episodeIndex);
       document.title = `[S${evt.seasonIndex} E${evt.episodeIndex}] ${evt.label}`;
     }
+    else if (evt.type === 'active-downloads') {
+      renderActiveDownloads(evt.items || [], evt.limit || 5);
+      if ((evt.items || []).length > 1) {
+        document.title = `[${evt.items.length} actifs] DFWDownloader`;
+      }
+    }
+    else if (evt.type === 'global-stats') {
+      if (evt.stats) {
+        els.statusText.textContent = `${evt.stats.completed} terminé(s) · ${evt.stats.skipped} ignoré(s) · ${evt.stats.failed} erreur(s)`;
+      }
+    }
     else if (evt.type === 'episode-update') {
       upsertLogRow(evt.id, evt.status, evt.name, evt.detail);
-      els.epLabel.textContent = evt.name;
-      els.epDetail.textContent = evt.detail || '';
-      if (typeof evt.percent === 'number') {
-        els.epProgress.value = evt.percent;
-      }
-      else if (evt.status === 'detecting') {
-        els.epProgress.value = 0;
+      if (evt.status === 'detecting' || evt.status === 'manual' || activeRows.size <= 1) {
+        els.epLabel.textContent = evt.name;
+        els.epDetail.textContent = evt.detail || '';
+        if (typeof evt.percent === 'number') {
+          els.epProgress.value = evt.percent;
+        }
+        else if (evt.status === 'detecting') {
+          els.epProgress.value = 0;
+        }
       }
     }
   });
@@ -472,6 +557,10 @@
     }
     if (Number.isFinite(preset.maxEpisodes) && preset.maxEpisodes >= 0) {
       els.maxEps.value = String(Math.floor(preset.maxEpisodes));
+    }
+    if (Number.isFinite(preset.concurrency) && els.concurrency) {
+      const clamped = Math.max(1, Math.min(8, Math.floor(preset.concurrency)));
+      els.concurrency.value = String(clamped);
     }
     if (preset.quality === 'highest' || preset.quality === 'lowest') {
       els.quality.value = preset.quality;
@@ -711,9 +800,10 @@
       closePopups: els.closePopups.checked,
       mirrorFallback: els.mirrorFallback.checked,
       cloudflareWaitSec: Math.max(5, Number(els.cloudflareWaitSec?.value) || 15),
-      playRetries: Math.max(1, Number(els.playRetries.value) || 4),
+      playRetries: Math.max(1, Number(els.playRetries.value) || 6),
       streamTimeoutSec: Math.max(5, Number(els.timeoutSec.value) || 30),
       delayBetweenEpisodesSec: Math.max(0, Number(els.delaySec.value) || 0),
+      concurrency: Math.max(1, Math.min(8, Math.floor(Number(els.concurrency?.value) || 5))),
       selectors: inspected?.selectors || {}
     });
   });
@@ -723,9 +813,13 @@
     'season-quality': 'highest',
     'season-subfolders': true,
     'season-skip-existing': true,
+    'season-concurrency': 5,
     'season-last-view': 'media'
   }).then(prefs => {
     els.quality.value = prefs['season-quality'];
+    if (els.concurrency) {
+      els.concurrency.value = String(Math.max(1, Math.min(8, Math.floor(Number(prefs['season-concurrency']) || 5))));
+    }
     if (!els.subfolders.disabled) {
       els.subfolders.checked = prefs['season-subfolders'];
     }
@@ -735,6 +829,11 @@
     }
   });
   els.quality.addEventListener('change', () => chrome.storage.local.set({'season-quality': els.quality.value}));
+  els.concurrency?.addEventListener('change', () => {
+    const val = Math.max(1, Math.min(8, Math.floor(Number(els.concurrency.value) || 5)));
+    els.concurrency.value = String(val);
+    chrome.storage.local.set({'season-concurrency': val});
+  });
   els.subfolders.addEventListener('change', () => chrome.storage.local.set({'season-subfolders': els.subfolders.checked}));
   els.skipExisting.addEventListener('change', () => chrome.storage.local.set({'season-skip-existing': els.skipExisting.checked}));
 

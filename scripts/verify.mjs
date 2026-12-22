@@ -706,6 +706,554 @@ for (const tool of tools) {
 }
 assert.ok(rootReadme.includes('mcp/README.md'), 'README.md must link to mcp/README.md');
 assert.ok(rootReadme.includes('mcp/mcp.json'), 'README.md must link to mcp/mcp.json');
+const openSeasonTool = tools.find(t => t.name === 'open_season_downloader');
+assert.ok(openSeasonTool?.inputSchema?.properties?.concurrency, 'open_season_downloader must accept concurrency');
 console.log(`MCP schema, handlers & docs OK (${tools.length} tools)`);
+
+// 7. Parallel download tests (MGet options isolation, scoped Referer DNR rules, bounded 5-episode pool, cancelDownload, HTML)
+{
+  // 7.1 HTML controls check
+  const jobHtml = fs.readFileSync(path.join(rootDir, 'data/job/index.html'), 'utf8');
+  assert.ok(/id="sp-concurrency"[^>]*value="5"/.test(jobHtml), 'index.html must define #sp-concurrency with default value="5"');
+  assert.ok(jobHtml.includes('id="sp-active-downloads"'), 'index.html must define #sp-active-downloads');
+
+  // 7.2 MGet options isolation
+  const mgetCode = fs.readFileSync(path.join(rootDir, 'data/job/mget/mget.js'), 'utf8');
+  const mgetCtx = {
+    self: {},
+    AbortController,
+    Map,
+    Set,
+    Math,
+    Promise,
+    console,
+    WritableStream: globalThis.WritableStream || class {},
+    TransformStream: globalThis.TransformStream || class {}
+  };
+  vm.createContext(mgetCtx);
+  vm.runInContext(mgetCode, mgetCtx);
+  const mg1 = new mgetCtx.self.MyGet();
+  const mg2 = new mgetCtx.self.MyGet();
+  assert.notEqual(mg1.options, mg2.options, 'Each MyGet instance must have its own cloned options object');
+  mg1.options.threads = 1;
+  assert.notEqual(mg2.options.threads, 1, 'Mutating mg1.options.threads must not affect mg2');
+
+  // 7.3 Scoped DNR referer rules (concurrency-safe, no premature removal)
+  const refererCode = fs.readFileSync(path.join(rootDir, 'data/job/plugins/referer.js'), 'utf8');
+  const activeRules = new Map();
+  const refererCtx = {
+    self: {},
+    URL,
+    Map,
+    Set,
+    Promise,
+    console,
+    args: new URLSearchParams('href=https://series.example/s1e1'),
+    events: {before: new Set(), after: new Set()},
+    document: {getElementById: () => ({textContent: ''})},
+    chrome: {
+      tabs: {
+        getCurrent: async () => ({id: 77}),
+        query: (_q, cb) => cb([{id: 77}])
+      },
+      declarativeNetRequest: {
+        updateSessionRules: async ({removeRuleIds = [], addRules = []} = {}) => {
+          for (const id of removeRuleIds) activeRules.delete(id);
+          for (const r of addRules) activeRules.set(r.id, r);
+        }
+      }
+    }
+  };
+  vm.createContext(refererCtx);
+  vm.runInContext(refererCode, refererCtx);
+  const refNet = refererCtx.self.refererNet;
+  assert.equal(typeof refNet.addScoped, 'function');
+  assert.equal(typeof refNet.removeScoped, 'function');
+  assert.equal(typeof refNet.removeAllScoped, 'function');
+
+  await Promise.all([
+    refNet.addScoped('ep1', ['https://cdn1.example/hls/ep1/index-v1.m3u8'], 'https://embed1.example/e/1'),
+    refNet.addScoped('ep2', ['https://cdn1.example/hls/ep2/index-v1.m3u8'], 'https://embed2.example/e/2')
+  ]);
+  const rulesAfterBoth = [...activeRules.values()];
+  assert.ok(rulesAfterBoth.some(r => r.priority === 3 && r.condition.urlFilter === '|https://cdn1.example/hls/ep1/'), 'ep1 priority-3 urlFilter rule missing');
+  assert.ok(rulesAfterBoth.some(r => r.priority === 3 && r.condition.urlFilter === '|https://cdn1.example/hls/ep2/'), 'ep2 priority-3 urlFilter rule missing');
+  assert.ok(rulesAfterBoth.some(r => r.priority === 2 && r.condition.requestDomains?.includes('cdn1.example')), 'priority-2 requestDomains rule missing');
+  assert.ok(activeRules.has(77), 'Fallback rule id=tabId must stay active');
+
+  await refNet.removeScoped('ep1');
+  assert.ok([...activeRules.values()].some(r => r.priority === 3 && r.condition.urlFilter === '|https://cdn1.example/hls/ep2/'), 'Removing ep1 must keep ep2 rule');
+  assert.ok(activeRules.has(77), 'Fallback rule must remain while ep2 is active');
+
+  await refNet.removeScoped('ep2');
+  assert.equal(activeRules.size, 0, 'Removing the last scoped job must remove all rules including fallback');
+
+  await refNet.addScoped('ep3', ['https://cdn3.example/hls/ep3/master.m3u8'], 'https://embed3.example/e/3');
+  assert.ok(activeRules.size > 0);
+  await refNet.removeAllScoped();
+  assert.equal(activeRules.size, 0, 'removeAllScoped must clear every rule');
+
+  // 7.4 SeasonOrchestrator bounded parallel pool (5 simultaneous across 10 episodes) + cancelDownload
+  const poolEvents = [];
+  let inFlight = 0;
+  let maxObservedConcurrent = 0;
+  let removeAllScopedCalls = 0;
+  let wakeAcquireCalls = 0;
+  let wakeReleaseCalls = 0;
+  let currentEpCursor = 0;
+  const totalSimulatedEps = 10;
+
+  const poolCtx = {
+    self: {
+      refererNet: {
+        addScoped: async () => {},
+        removeScoped: async () => {},
+        removeAllScoped: async () => { removeAllScopedCalls += 1; }
+      },
+      wakeLockControl: {
+        acquireIfEnabled: () => { wakeAcquireCalls += 1; },
+        release: () => { wakeReleaseCalls += 1; }
+      },
+      seasonDownload: async (_segs, _file, _codec, autoOptions) => {
+        inFlight += 1;
+        maxObservedConcurrent = Math.max(maxObservedConcurrent, inFlight);
+        const startTime = Date.now();
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, 60);
+          autoOptions?.signal?.addEventListener('abort', () => {
+            clearTimeout(timer);
+            reject(autoOptions.signal.reason || Error('ABORTED'));
+          }, {once: true});
+        });
+        inFlight -= 1;
+        autoOptions?.onProgress?.({percent: 100, fetched: 1024, current: 1, totalSegments: 1, totalBytes: 1024});
+        return {bytes: 1024, elapsed: Date.now() - startTime};
+      },
+      seasonParse: async () => ({bytes: 1024}),
+      StreamMuxer: {findPairedAudioUrl: () => null}
+    },
+    window: {showSaveFilePicker: undefined},
+    document: {getElementById: () => ({value: 'mkv'})},
+    network: {blocked: async () => () => ({value: false})},
+    chrome: {
+      storage: {local: {get: async d => d, set: async () => {}}},
+      tabs: {
+        get: async () => ({url: 'https://example.test/watch', status: 'complete'}),
+        update: async () => {},
+        onUpdated: {addListener: () => {}, removeListener: () => {}}
+      },
+      runtime: {
+        connect: () => ({
+          onMessage: {addListener: () => {}},
+          onDisconnect: {addListener: () => {}},
+          postMessage: () => {},
+          disconnect: () => {}
+        })
+      },
+      scripting: {executeScript: async () => []}
+    },
+    AbortController,
+    URL,
+    Set,
+    Map,
+    Math,
+    Number,
+    String,
+    Array,
+    Object,
+    Error,
+    Promise,
+    Date,
+    console,
+    setTimeout,
+    clearTimeout
+  };
+  vm.createContext(poolCtx);
+  vm.runInContext(orchestratorCode, poolCtx);
+  const orch = new poolCtx.self.SeasonOrchestrator(evt => poolEvents.push(evt));
+  orch.readLiveStateWithRetry = async () => ({
+    href: `https://example.test/s1e${currentEpCursor + 1}`,
+    domSignature: `sig-${currentEpCursor}`,
+    currentSeasonIndex: 0,
+    currentEpisodeIndex: currentEpCursor,
+    episodes: Array.from({length: totalSimulatedEps}, (_, i) => ({index: i, text: `Episode ${i + 1}`})),
+    nextEnabled: currentEpCursor + 1 < totalSimulatedEps
+  });
+  orch.captureEpisodeStream = async ctx => ({
+    stream: {url: `https://cdn.example/s1e${currentEpCursor + 1}.mp4`},
+    capturedUrls: [],
+    siblingAudioUrl: null,
+    referer: 'https://example.test/watch',
+    fullName: `${ctx.baseFilename}.mp4`,
+    fileHandle: {}
+  });
+  orch.runInTab = async (_tabId, action) => {
+    if (action === 'clickNext') {
+      currentEpCursor += 1;
+      return [{result: {clicked: true, href: `https://example.test/s1e${currentEpCursor + 1}`}}];
+    }
+    return [];
+  };
+  orch.beginPageTransition = () => ({
+    wait: async () => ({transitioned: true, reason: 'mock'}),
+    dispose: () => {}
+  });
+
+  await orch.start({
+    tabId: 1,
+    dirHandle: {getFileHandle: async () => ({})},
+    selectedSeasons: [{index: 0, text: 'Saison 1', hasControl: false}],
+    concurrency: 5,
+    delayBetweenEpisodesSec: 0,
+    skipExisting: false
+  });
+
+  const doneEvt = poolEvents.find(e => e.type === 'state' && e.status === 'done');
+  assert.ok(doneEvt, 'Pool run must emit done state');
+  assert.equal(doneEvt.stats.completed, totalSimulatedEps, `All ${totalSimulatedEps} episodes must complete`);
+  assert.equal(maxObservedConcurrent, 5, `Expected max concurrency 5, got ${maxObservedConcurrent}`);
+  assert.ok(
+    poolEvents.some(e => e.type === 'active-downloads' && e.items.length === 5),
+    'active-downloads must report 5 concurrent items'
+  );
+  const lastActiveEvt = [...poolEvents].reverse().find(e => e.type === 'active-downloads');
+  assert.equal(lastActiveEvt?.items?.length, 0, 'active-downloads must drain to 0 at end');
+  assert.equal(wakeAcquireCalls, 1, 'WakeLock must be acquired once per season run');
+  assert.equal(wakeReleaseCalls, 1, 'WakeLock must be released once per season run');
+  assert.equal(removeAllScopedCalls, 1, 'removeAllScoped must run once at end of season run');
+
+  // Verify cancelDownload aborts only the targeted episode
+  const cancelEvents = [];
+  let cancelCursor = 0;
+  let canceledOnce = false;
+  const cancelOrch = new poolCtx.self.SeasonOrchestrator(evt => {
+    cancelEvents.push(evt);
+    if (!canceledOnce && evt.type === 'active-downloads' && evt.items.length === 3) {
+      canceledOnce = true;
+      cancelOrch.cancelDownload(evt.items[0].id);
+    }
+  });
+  cancelOrch.readLiveStateWithRetry = async () => ({
+    href: `https://example.test/c-e${cancelCursor + 1}`,
+    domSignature: `csig-${cancelCursor}`,
+    currentSeasonIndex: 0,
+    currentEpisodeIndex: cancelCursor,
+    episodes: Array.from({length: 3}, (_, i) => ({index: i, text: `Episode ${i + 1}`})),
+    nextEnabled: cancelCursor + 1 < 3
+  });
+  cancelOrch.captureEpisodeStream = async ctx => ({
+    stream: {url: `https://cdn.example/c-e${cancelCursor + 1}.mp4`},
+    capturedUrls: [],
+    siblingAudioUrl: null,
+    referer: 'https://example.test/watch',
+    fullName: `${ctx.baseFilename}.mp4`,
+    fileHandle: {}
+  });
+  cancelOrch.runInTab = async (_tabId, action) => {
+    if (action === 'clickNext') {
+      cancelCursor += 1;
+      return [{result: {clicked: true, href: `https://example.test/c-e${cancelCursor + 1}`}}];
+    }
+    return [];
+  };
+  cancelOrch.beginPageTransition = () => ({
+    wait: async () => ({transitioned: true, reason: 'mock'}),
+    dispose: () => {}
+  });
+  await cancelOrch.start({
+    tabId: 1,
+    dirHandle: {getFileHandle: async () => ({})},
+    selectedSeasons: [{index: 0, text: 'Saison 1', hasControl: false}],
+    concurrency: 5,
+    delayBetweenEpisodesSec: 0,
+    skipExisting: false
+  });
+  const cancelDone = cancelEvents.find(e => e.type === 'state' && e.status === 'done');
+  assert.ok(cancelDone, 'cancelDownload test must finish with done');
+  assert.equal(cancelDone.stats.skipped, 1, 'Expected 1 canceled/skipped episode');
+  assert.equal(cancelDone.stats.completed, 2, 'Expected 2 sibling episodes to complete unaffected');
+  console.log('Parallel download tests OK (MGet isolation, scoped DNR, 5-slot pool, cancelDownload)');
+}
+
+// 8. Multi-click Play, overlay shield, false-positive .player-wrap, CAPTCHA safety & dead-mirror fallback tests
+{
+  const makeTestEl = ({
+    tagName = 'DIV',
+    id = '',
+    className = '',
+    textContent = '',
+    attrs = {},
+    children = [],
+    visible = true,
+    rect = {left: 100, top: 100, width: 200, height: 100},
+    onClick = null,
+    paused = true,
+    ended = false,
+    currentTime = 0,
+    readyState = 0
+  } = {}) => {
+    const el = {
+      nodeType: 1,
+      isConnected: true,
+      tagName,
+      id,
+      className,
+      textContent,
+      innerText: textContent,
+      attrs: {...attrs},
+      children,
+      parentElement: null,
+      _visible: visible,
+      _rect: rect,
+      paused,
+      ended,
+      currentTime,
+      readyState,
+      muted: false,
+      clickCount: 0,
+      play: () => Promise.resolve(),
+      classList: {
+        get length() { return el.className.split(/\s+/).filter(Boolean).length; },
+        contains: c => el.className.split(/\s+/).includes(c),
+        [Symbol.iterator]: () => el.className.split(/\s+/).filter(Boolean)[Symbol.iterator]()
+      },
+      getAttribute: k => el.attrs[k] ?? null,
+      getBoundingClientRect: () => el._rect,
+      dispatchEvent: () => true,
+      click() {
+        el.clickCount += 1;
+        onClick?.(el);
+      },
+      contains(other) {
+        let cur = other;
+        while (cur) {
+          if (cur === el) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      closest(sel) {
+        let cur = el;
+        while (cur) {
+          if (cur.matches(sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      matches(sel) {
+        return sel.split(',').map(s => s.trim()).some(s => {
+          if (s.startsWith('#')) return el.id === s.slice(1);
+          if (s.startsWith('.')) return el.classList.contains(s.slice(1));
+          if (s === 'a[href]') return el.tagName === 'A' && Boolean(el.attrs.href);
+          if (s === 'iframe') return el.tagName === 'IFRAME';
+          return false;
+        });
+      },
+      querySelectorAll(sel) {
+        const res = [];
+        const walk = node => {
+          for (const ch of (node.children || [])) {
+            const match =
+              (sel === 'video' && ch.tagName === 'VIDEO') ||
+              (sel === 'iframe' && ch.tagName === 'IFRAME') ||
+              ((sel === '.jw-icon-display' || sel === 'div.jw-icon-display') && ch.classList.contains('jw-icon-display')) ||
+              (sel === 'div[class*="play" i]' && ch.tagName === 'DIV' && /play/i.test(ch.className)) ||
+              (sel === '#xf-captcha-visible' && ch.id === 'xf-captcha-visible');
+            if (match) res.push(ch);
+            walk(ch);
+          }
+        };
+        walk(el);
+        return res;
+      },
+      querySelector(sel) {
+        return el.querySelectorAll(sel)[0] || null;
+      }
+    };
+    for (const c of children) c.parentElement = el;
+    return el;
+  };
+
+  // 8.1 Top-frame .player-wrap containing an iframe must NOT be treated as a Play button
+  const fakeIframe = makeTestEl({tagName: 'IFRAME', attrs: {src: 'https://embed.example/v/1'}});
+  const playerWrap = makeTestEl({tagName: 'DIV', className: 'player-wrap', children: [fakeIframe]});
+  const topBody = makeTestEl({tagName: 'BODY', children: [playerWrap]});
+  const topWin = {
+    innerWidth: 1280,
+    innerHeight: 720,
+    document: {
+      body: topBody,
+      documentElement: topBody,
+      title: 'Test',
+      querySelectorAll: s => topBody.querySelectorAll(s),
+      querySelector: s => topBody.querySelector(s),
+      elementFromPoint: () => null
+    },
+    location: {href: 'https://site.example/ep1', hostname: 'site.example', pathname: '/ep1', origin: 'https://site.example'},
+    getComputedStyle: el => ({display: el._visible ? 'block' : 'none', visibility: 'visible', opacity: '1'}),
+    CSS: {escape: s => s},
+    URL, RegExp, Set, Map, Math, Number, String, Array, Object, parseFloat, Promise, setTimeout, clearTimeout
+  };
+  topWin.window = topWin;
+  topWin.top = topWin;
+  vm.createContext(topWin);
+  vm.runInContext(pageAgentCode, topWin);
+  assert.equal(topWin.__dfwSeasonAgent.detectAllInFrame().play, null, '.player-wrap containing iframe must NOT be detected as Play button');
+
+  // 8.2 Embed iframe with 2-click transparent overlay shield + real Play on click 3 + alreadyPlaying guard on click 4
+  let shieldClicksLeft = 2;
+  const playBtn = makeTestEl({tagName: 'DIV', className: 'jw-icon-display', rect: {left: 300, top: 200, width: 80, height: 80}});
+  const shieldEl = makeTestEl({
+    tagName: 'DIV',
+    className: 'invisible-gate',
+    rect: {left: 0, top: 0, width: 800, height: 450},
+    onClick: () => {
+      shieldClicksLeft -= 1;
+      if (shieldClicksLeft <= 0) {
+        shieldEl._visible = false;
+      }
+    }
+  });
+  const videoEl = makeTestEl({tagName: 'VIDEO', paused: true, readyState: 0, rect: {left: 0, top: 0, width: 800, height: 450}});
+  const embedBody = makeTestEl({tagName: 'BODY', children: [videoEl, playBtn, shieldEl]});
+  const embedWin = {
+    innerWidth: 800,
+    innerHeight: 450,
+    document: {
+      body: embedBody,
+      documentElement: embedBody,
+      title: 'Embed',
+      querySelectorAll: s => embedBody.querySelectorAll(s),
+      querySelector: s => embedBody.querySelector(s),
+      elementFromPoint: () => (shieldEl._visible ? shieldEl : playBtn)
+    },
+    location: {href: 'https://embed.example/e/abc', hostname: 'embed.example', pathname: '/e/abc', origin: 'https://embed.example'},
+    getComputedStyle: el => ({display: el._visible ? 'block' : 'none', visibility: 'visible', opacity: '1'}),
+    CSS: {escape: s => s},
+    MouseEvent: class MouseEvent { constructor(t, o) { this.type = t; Object.assign(this, o); } },
+    PointerEvent: class PointerEvent { constructor(t, o) { this.type = t; Object.assign(this, o); } },
+    URL, RegExp, Set, Map, Math, Number, String, Array, Object, parseFloat, Promise, setTimeout, clearTimeout
+  };
+  embedWin.window = embedWin;
+  embedWin.top = {}; // cross-frame embed
+  vm.createContext(embedWin);
+  vm.runInContext(pageAgentCode, embedWin);
+
+  const click1 = embedWin.__dfwSeasonAgent.triggerPlay({attempt: 1});
+  assert.equal(click1.clicked, true);
+  assert.equal(click1.method, 'overlay', 'Click 1 must dismiss the first click-shield overlay');
+  assert.equal(click1.overlayHit, true);
+
+  // On click 2, shield vanishes immediately after click -> triggerPlay clicks playBtn too OR marks overlayHit
+  const click2 = embedWin.__dfwSeasonAgent.triggerPlay({attempt: 2});
+  assert.equal(click2.clicked, true);
+  assert.equal(shieldEl.clickCount, 2, 'Click-shield overlay must receive 2 clicks before hiding');
+  assert.equal(playBtn.clickCount, 1, 'After 2nd shield disappears, real play button must be clicked');
+
+  // Click 3 when video is already playing must NOT click playBtn again
+  videoEl.paused = false;
+  videoEl.readyState = 3;
+  videoEl.currentTime = 1.5;
+  const click3 = embedWin.__dfwSeasonAgent.triggerPlay({attempt: 3});
+  assert.equal(click3.clicked, false);
+  assert.equal(click3.alreadyPlaying, true, 'Must not click again once video is already playing');
+  assert.equal(playBtn.clickCount, 1, 'Play button must not be re-clicked after playback starts');
+
+  // 8.3 CAPTCHA safety inside triggerPlay (never click captcha overlay)
+  const capEl = makeTestEl({tagName: 'DIV', id: 'xf-captcha-visible', visible: true});
+  const capBody = makeTestEl({tagName: 'BODY', children: [capEl, playBtn]});
+  embedWin.document.body = capBody;
+  embedWin.document.documentElement = capBody;
+  embedWin.document.querySelectorAll = s => capBody.querySelectorAll(s);
+  embedWin.document.querySelector = s => capBody.querySelector(s);
+  embedWin.document.elementFromPoint = () => capEl;
+  const capRes = embedWin.__dfwSeasonAgent.triggerPlay({attempt: 1});
+  assert.equal(capRes.clicked, false, 'Must never click when CAPTCHA is visible');
+  assert.equal(capRes.captcha, true);
+  assert.equal(capEl.clickCount, 0, 'CAPTCHA element must never be clicked');
+
+  // 8.4 detectDeadPlayer() — true on "File was deleted", false when CAPTCHA is visible
+  const deadBody = makeTestEl({tagName: 'BODY', textContent: 'Sorry, this file was deleted due to inactivity.'});
+  embedWin.document.body = deadBody;
+  embedWin.document.documentElement = deadBody;
+  embedWin.document.querySelectorAll = s => deadBody.querySelectorAll(s);
+  embedWin.document.querySelector = s => deadBody.querySelector(s);
+  assert.equal(embedWin.__dfwSeasonAgent.detectDeadPlayer().dead, true, 'Must detect deleted file page');
+
+  const deadWithCap = makeTestEl({tagName: 'BODY', textContent: 'file was deleted', children: [capEl]});
+  embedWin.document.body = deadWithCap;
+  embedWin.document.documentElement = deadWithCap;
+  embedWin.document.querySelectorAll = s => deadWithCap.querySelectorAll(s);
+  embedWin.document.querySelector = s => deadWithCap.querySelector(s);
+  assert.equal(embedWin.__dfwSeasonAgent.detectDeadPlayer().dead, false, 'Must never classify CAPTCHA page as dead mirror');
+
+  // 8.5 captureStreamWithRetries: Mirror 1 dead -> fast-skip to Mirror 2 -> 2 overlay clicks + 1 play click -> stream found
+  const retryCtx = {
+    self: {},
+    window: {showSaveFilePicker: undefined},
+    document: {getElementById: () => ({value: 'mkv'})},
+    chrome: {storage: {local: {get: async d => d, set: async () => {}}}},
+    AbortController, URL, Set, Map, Math, Number, String, Array, Object, Error, Promise, Date, console, setTimeout, clearTimeout
+  };
+  vm.createContext(retryCtx);
+  vm.runInContext(orchestratorCode, retryCtx);
+  const retryOrch = new retryCtx.self.SeasonOrchestrator();
+  let activeMirror = 0;
+  let m2Clicks = 0;
+  const mirrorTransitions = [];
+  retryOrch.readLiveState = async () => ({
+    mirrors: [{index: 0, text: 'Lien 1'}, {index: 1, text: 'Lien 2'}],
+    hasPlayerIframe: true,
+    hasVideo: false
+  });
+  retryOrch.clearTabMediaStorage = async () => { retryOrch.capturedStreams = []; };
+  retryOrch.detectCaptchaAllFrames = async () => ({detected: false, reason: ''});
+  retryOrch.waitForPlayerOrCaptcha = async () => 'player';
+  retryOrch.waitForBestStream = async () => {
+    if (retryOrch.capturedStreams.length > 0) {
+      return retryOrch.capturedStreams[0];
+    }
+    await new Promise(r => setTimeout(r, 10));
+    return null;
+  };
+  retryOrch.runInTab = async (_tabId, action, payload) => {
+    if (action === 'selectMirror') {
+      activeMirror = payload.fallbackIndex ?? 0;
+      mirrorTransitions.push(activeMirror);
+      return [{result: {clicked: true}}];
+    }
+    if (action === 'triggerPlay') {
+      if (activeMirror === 0) {
+        return [{result: {clicked: false, deadPlayer: true, reason: 'file was deleted', isTop: false}}];
+      }
+      m2Clicks += 1;
+      if (m2Clicks <= 2) {
+        return [{result: {clicked: true, method: 'overlay', overlayHit: true, isTop: false, hasVideo: true}}];
+      }
+      retryOrch.capturedStreams = [{url: 'https://cdn.example/ok/master.m3u8', score: 120}];
+      return [{result: {clicked: true, method: 'auto', overlayHit: false, isTop: false, hasVideo: true}}];
+    }
+    if (action === 'getMediaPlaybackState') {
+      return [{result: {isTop: false, hasVideo: true, playing: false, buffering: false}}];
+    }
+    return [];
+  };
+  const foundStream = await retryOrch.captureStreamWithRetries({
+    tabId: 1,
+    epId: 'test-1',
+    baseFilename: 'Test.s1.e1',
+    epSignal: new AbortController().signal,
+    selectors: {mirror: {selector: 'ul.player-list > li > div.lien-bis', mode: 'list'}},
+    mirrorFallback: true,
+    cloudflareWaitSec: 5,
+    playRetries: 6,
+    streamTimeoutSec: 15,
+    closePopups: false
+  });
+  assert.equal(foundStream?.url, 'https://cdn.example/ok/master.m3u8', 'Must capture stream from Mirror 2 after 3 clicks');
+  assert.equal(m2Clicks, 3, 'Mirror 2 must receive exactly 3 clicks (2 overlays + 1 play)');
+  assert.deepEqual(mirrorTransitions, [1], 'Must fast-skip dead Mirror 1 directly to Mirror 2');
+  console.log('Multi-click Play & dead-mirror fallback tests OK');
+}
 
 console.log('ALL VERIFICATION CHECKS PASSED');

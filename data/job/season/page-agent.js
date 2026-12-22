@@ -11,6 +11,8 @@
   }
 
   const AD_OVERLAY_RE = /connecter|cr[ée]er\s*un\s*compte|inscri(?:vez|re|ption)|sign\s*up|log\s*in|login|regarder\b.*\bqualit[ée]|t[ée]l[ée]charger|download\s*now/i;
+  const DEAD_PLAYER_RE = /\b(?:file\s+(?:was\s+)?(?:deleted|removed|not\s+found)|video\s+(?:not\s+found|has\s+been\s+(?:removed|deleted)|is\s+no\s+longer\s+available|unavailable)|(?:this\s+)?(?:media|stream|link)\s+is\s+(?:no\s+longer\s+available|unavailable|expired)|ce\s+fichier\s+n['’]existe\s+plus|vid[ée]o\s+(?:introuvable|supprim[ée]e|indisponible)|error\s*(?:404|410|502|520|521|522|523)|404\s+not\s+found|502\s+bad\s+gateway|522\s+connection\s+timed\s+out|domain\s+(?:is\s+)?for\s+sale)\b/i;
+  const REAL_PLAY_CLASS_RE = /(?:^|[-_\s])(?:play|play[-_]?(?:btn|button|icon|overlay|wrapper|control)|vjs-big-play|jw-icon-display|jw-display-icon|plyr__control--overlaid|plyr__poster|vjs-poster|fp-play|fp-ui|art-state|dplayer-bezel|fluid_initial_play)(?:$|[-_\s])/i;
   const SEASON_TEXT_RE = /saison|season|temporada|staffel|\bs\s*\d{1,2}\b/i;
   const EPISODE_TEXT_RE = /[ée]pisode|episode|ep\.?\s*\d{1,3}|\be\s*\d{1,3}\b|cap[ií]tulo/i;
   const NEXT_TEXT_RE = /[ée]pisode\s*suivant|next\s*episode|next\s*ep\b|suivant\s*[→›»>]*$|next\s*[→›»>]*$/i;
@@ -80,6 +82,64 @@
     catch (e) {
       return [];
     }
+  };
+
+  const queryAllDeep = (selector, root = document, maxDepth = 3) => {
+    const results = queryAllSafe(selector, root);
+    if (maxDepth <= 0) {
+      return results;
+    }
+    const hosts = queryAllSafe('*', root);
+    for (const el of hosts) {
+      if (el?.shadowRoot) {
+        results.push(...queryAllDeep(selector, el.shadowRoot, maxDepth - 1));
+      }
+    }
+    return results;
+  };
+
+  const isFakeModalOverlay = el => {
+    let cur = el;
+    let depth = 0;
+    while (cur && cur.nodeType === 1 && depth < 6) {
+      const idClass = `${cur.id || ''} ${typeof cur.className === 'string' ? cur.className : ''}`;
+      if (/playerOver|login[-_]?modal/i.test(idClass)) {
+        return true;
+      }
+      cur = cur.parentElement;
+      depth += 1;
+    }
+    const text = safeText(el, 120);
+    if (text && AD_OVERLAY_RE.test(text)) {
+      return true;
+    }
+    return false;
+  };
+
+  const isSafeOverlayTarget = el => {
+    if (!el || el === document.body || el === document.documentElement) {
+      return false;
+    }
+    if (isCaptchaElement(el) || isFakeModalOverlay(el)) {
+      return false;
+    }
+    const link = el.matches?.('a[href]') ? el : el.closest?.('a[href]');
+    if (link) {
+      const rawHref = link.getAttribute?.('href') || '';
+      if (/^https?:\/\//i.test(rawHref)) {
+        try {
+          const targetUrl = new URL(rawHref, location.href);
+          if (targetUrl.origin !== location.origin) {
+            const targetAttr = (link.getAttribute?.('target') || '').toLowerCase();
+            return targetAttr === '_blank';
+          }
+        }
+        catch (e) {
+          return false;
+        }
+      }
+    }
+    return true;
   };
 
   const isInsideAdOverlay = el => {
@@ -828,43 +888,71 @@
 
   const KNOWN_PLAY_SELECTORS = [
     '.vjs-big-play-button',
+    '.vjs-poster',
     '.jw-icon-display',
     '.jw-display-icon-container',
+    '.jw-display-icon-display',
     '.plyr__control--overlaid',
+    '.plyr__poster',
+    'button[data-plyr="play"]',
     '.fp-play',
+    '.fp-ui',
     '.art-state',
     '.dplayer-bezel-icon',
     '.fluid_initial_play',
     '#click_me',
+    '.play-overlay',
     '.play-wrapper',
     '.play-button',
     '.play-btn',
     '.btn-play',
+    '.play-icon',
     '[aria-label*="play" i]',
     '[title*="play" i]',
     'button[class*="play" i]',
     'div[class*="play" i]'
   ];
 
-  const detectPlayButton = (inIframe) => {
+  const GENERIC_PLAY_SELECTORS = new Set([
+    '[aria-label*="play" i]',
+    '[title*="play" i]',
+    'button[class*="play" i]',
+    'div[class*="play" i]'
+  ]);
+
+  const findPlayButtonElement = (inIframe) => {
     let best = null;
     let bestScore = 0;
 
     for (const sel of KNOWN_PLAY_SELECTORS) {
-      for (const el of queryAllSafe(sel)) {
+      const isGeneric = GENERIC_PLAY_SELECTORS.has(sel);
+      for (const el of queryAllDeep(sel)) {
         if (!isVisible(el) || isInsideAdOverlay(el) || isCaptchaElement(el)) {
           continue;
         }
+        if (isGeneric) {
+          const clsId = `${el.id || ''} ${typeof el.className === 'string' ? el.className : ''}`;
+          const label = safeText(el, 24);
+          if (!REAL_PLAY_CLASS_RE.test(clsId) && !/^play$|^lecture$/i.test(label)) {
+            continue;
+          }
+          if (!inIframe && el.tagName === 'DIV' && el.querySelector?.('iframe')) {
+            continue;
+          }
+        }
         const rect = el.getBoundingClientRect();
-        if (rect.width > window.innerWidth * 0.95 && rect.height > window.innerHeight * 0.95 && el.tagName === 'DIV') {
+        if (rect.width > window.innerWidth * 0.95 && rect.height > window.innerHeight * 0.95 && el.tagName === 'DIV' && !sel.includes('poster') && sel !== '.fp-ui') {
           continue;
         }
         let score = inIframe ? 75 : 55;
         if (sel === '#click_me') {
           score = 65;
         }
-        else if (/vjs-big|jw-icon|plyr__control|art-state|fluid_initial/.test(sel)) {
+        else if (/vjs-big|jw-icon|jw-display|plyr__control|art-state|fluid_initial|data-plyr/.test(sel)) {
           score = 95;
+        }
+        else if (/poster|fp-ui/.test(sel)) {
+          score = 80;
         }
         if (/^play$|^lecture$/i.test(safeText(el, 20))) {
           score += 15;
@@ -897,6 +985,15 @@
     if (!best) {
       return null;
     }
+    return {element: best, score: bestScore};
+  };
+
+  const detectPlayButton = (inIframe) => {
+    const match = findPlayButtonElement(inIframe);
+    if (!match) {
+      return null;
+    }
+    const {element: best, score: bestScore} = match;
     const rect = best.getBoundingClientRect();
     return {
       selector: buildResilientSelector(best),
@@ -932,12 +1029,50 @@
   };
 
   const getVideoInfo = () => {
-    const videos = [...document.querySelectorAll('video')];
+    const videos = queryAllDeep('video');
     return {
       count: videos.length,
       hasVideo: videos.length > 0,
       paused: videos.length ? videos.every(v => v.paused) : true
     };
+  };
+
+  const getMediaPlaybackState = () => {
+    const videos = queryAllDeep('video');
+    const playing = videos.some(v => !v.paused && !v.ended && (v.currentTime > 0 || v.readyState >= 2));
+    const buffering = videos.some(v => !v.paused && !v.ended && v.readyState >= 1);
+    const currentTime = videos.reduce((max, v) => Math.max(max, Number(v.currentTime) || 0), 0);
+    return {
+      isTop: window === window.top,
+      hasVideo: videos.length > 0,
+      playing,
+      buffering,
+      currentTime
+    };
+  };
+
+  const detectDeadPlayer = () => {
+    if (window === window.top) {
+      return {dead: false, reason: ''};
+    }
+    if (detectCaptcha().detected) {
+      return {dead: false, reason: ''};
+    }
+    if (queryAllDeep('video').length > 0) {
+      return {dead: false, reason: ''};
+    }
+    if (detectPlayButton(true)) {
+      return {dead: false, reason: ''};
+    }
+    const rawText = (document.body?.innerText || document.body?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 600);
+    if (!rawText) {
+      return {dead: false, reason: ''};
+    }
+    const match = rawText.match(DEAD_PLAYER_RE);
+    if (match) {
+      return {dead: true, reason: match[0]};
+    }
+    return {dead: false, reason: ''};
   };
 
   const detectAllInFrame = () => {
@@ -1337,21 +1472,106 @@
     };
   };
 
-  const triggerPlay = ({playDescriptor, allowCenterFallback = false} = {}) => {
+  const triggerPlay = ({playDescriptor, allowCenterFallback = false, attempt = 1} = {}) => {
     const captcha = detectCaptcha();
     if (captcha.detected) {
-      return {clicked: false, captcha: true, reason: captcha.reason};
+      return {clicked: false, captcha: true, reason: captcha.reason, isTop: window === window.top};
     }
 
     const isTop = window === window.top;
+    const videos = queryAllDeep('video');
+    const alreadyPlaying = videos.some(v => !v.paused && !v.ended && (v.currentTime > 0 || v.readyState >= 2));
+
+    if (!isTop) {
+      const dead = detectDeadPlayer();
+      if (dead.dead) {
+        return {
+          clicked: false,
+          deadPlayer: true,
+          reason: dead.reason,
+          isTop,
+          hasVideo: false,
+          alreadyPlaying: false,
+          frameHostname: location.hostname
+        };
+      }
+    }
+
+    if (alreadyPlaying) {
+      return {
+        clicked: false,
+        alreadyPlaying: true,
+        isTop,
+        hasVideo: true,
+        frameHostname: location.hostname
+      };
+    }
+
     // Direct HTML5 <video> play attempt (muted to satisfy autoplay policies)
-    const videos = [...document.querySelectorAll('video')];
     for (const v of videos) {
       if (v.paused) {
         v.muted = true;
         v.play?.().catch(() => {});
       }
     }
+
+    const clickWithOverlayCheck = (targetEl, methodName) => {
+      const rect = targetEl.getBoundingClientRect?.() || {left: 0, top: 0, width: 0, height: 0};
+      const cx = rect.width > 0 ? Math.round(rect.left + rect.width / 2) : undefined;
+      const cy = rect.height > 0 ? Math.round(rect.top + rect.height / 2) : undefined;
+
+      if (!isTop && typeof cx === 'number' && typeof cy === 'number' && typeof document.elementFromPoint === 'function') {
+        const topEl = document.elementFromPoint(cx, cy);
+        if (topEl && topEl !== targetEl && !targetEl.contains?.(topEl) && !topEl.contains?.(targetEl)) {
+          if (isCaptchaElement(topEl)) {
+            return {
+              clicked: false,
+              captcha: true,
+              isTop,
+              hasVideo: videos.length > 0,
+              alreadyPlaying: false,
+              frameHostname: location.hostname
+            };
+          }
+          if (isSafeOverlayTarget(topEl)) {
+            dispatchRealisticClick(topEl, cx, cy);
+            // If overlay vanished immediately on a later attempt, click the real target too
+            if (attempt >= 2 && (!topEl.isConnected || !isVisible(topEl)) && isVisible(targetEl) && !isCaptchaElement(targetEl)) {
+              dispatchRealisticClick(targetEl, cx, cy);
+              return {
+                clicked: true,
+                method: methodName,
+                overlayHit: false,
+                isTop,
+                hasVideo: videos.length > 0,
+                alreadyPlaying: false,
+                frameHostname: location.hostname
+              };
+            }
+            return {
+              clicked: true,
+              method: 'overlay',
+              overlayHit: true,
+              isTop,
+              hasVideo: videos.length > 0,
+              alreadyPlaying: false,
+              frameHostname: location.hostname
+            };
+          }
+        }
+      }
+
+      dispatchRealisticClick(targetEl, cx, cy);
+      return {
+        clicked: true,
+        method: methodName,
+        overlayHit: false,
+        isTop,
+        hasVideo: videos.length > 0,
+        alreadyPlaying: false,
+        frameHostname: location.hostname
+      };
+    };
 
     // 1. Try explicit selector (respecting iframe flag when provided)
     if (playDescriptor?.selector) {
@@ -1361,19 +1581,17 @@
       if (frameOk) {
         const el = querySafe(playDescriptor.selector);
         if (el && isVisible(el) && !isCaptchaElement(el) && !isInsideAdOverlay(el)) {
-          dispatchRealisticClick(el);
-          return {clicked: true, method: 'selector', frameHostname: location.hostname};
+          return clickWithOverlayCheck(el, 'selector');
         }
       }
     }
 
-    // 2. Auto-detected play button in this frame
-    const autoPlay = detectPlayButton(!isTop);
-    if (autoPlay?.selector) {
-      const el = querySafe(autoPlay.selector);
-      if (el && isVisible(el) && !isCaptchaElement(el) && !isInsideAdOverlay(el)) {
-        dispatchRealisticClick(el);
-        return {clicked: true, method: 'auto', frameHostname: location.hostname};
+    // 2. Auto-detected play button in this frame (direct element ref works inside open Shadow DOM too)
+    const autoPlayMatch = findPlayButtonElement(!isTop);
+    if (autoPlayMatch?.element) {
+      const el = autoPlayMatch.element;
+      if (isVisible(el) && !isCaptchaElement(el) && !isInsideAdOverlay(el)) {
+        return clickWithOverlayCheck(el, 'auto');
       }
     }
 
@@ -1384,29 +1602,43 @@
       const x = Math.round(playDescriptor.relX * window.innerWidth);
       const y = Math.round(playDescriptor.relY * window.innerHeight);
       const target = document.elementFromPoint(x, y);
-      if (target && !isCaptchaElement(target) && !isInsideAdOverlay(target)) {
+      if (target && isCaptchaElement(target)) {
+        return {clicked: false, captcha: true, isTop, hasVideo: videos.length > 0, alreadyPlaying: false, frameHostname: location.hostname};
+      }
+      if (target && isSafeOverlayTarget(target)) {
         dispatchRealisticClick(target, x, y);
-        return {clicked: true, method: 'coords', frameHostname: location.hostname};
+        return {clicked: true, method: 'coords', overlayHit: true, isTop, hasVideo: videos.length > 0, alreadyPlaying: false, frameHostname: location.hostname};
       }
     }
 
-    // 4. Video embed iframe center click fallback
-    if (allowCenterFallback && !isTop && window.innerWidth >= 250 && window.innerHeight >= 150) {
+    // 4. Direct visible <video> click inside embed iframe
+    if (!isTop && videos.length > 0) {
+      const visibleVideo = videos.find(isVisible);
+      if (visibleVideo && !isCaptchaElement(visibleVideo)) {
+        return clickWithOverlayCheck(visibleVideo, 'video');
+      }
+    }
+
+    // 5. Video embed iframe center click fallback (clears transparent click-shield gates)
+    if (!isTop && (allowCenterFallback || attempt >= 1) && window.innerWidth >= 250 && window.innerHeight >= 150) {
       const x = Math.round(window.innerWidth / 2);
       const y = Math.round(window.innerHeight / 2);
       const target = document.elementFromPoint(x, y);
-      if (target && !isCaptchaElement(target) && !isInsideAdOverlay(target)) {
+      if (target && isCaptchaElement(target)) {
+        return {clicked: false, captcha: true, isTop, hasVideo: videos.length > 0, alreadyPlaying: false, frameHostname: location.hostname};
+      }
+      if (target && isSafeOverlayTarget(target)) {
         dispatchRealisticClick(target, x, y);
-        return {clicked: true, method: 'center', frameHostname: location.hostname};
+        return {clicked: true, method: 'center', overlayHit: true, isTop, hasVideo: videos.length > 0, alreadyPlaying: false, frameHostname: location.hostname};
       }
     }
 
-    return {clicked: false, captcha: false};
+    return {clicked: false, captcha: false, isTop, hasVideo: videos.length > 0, alreadyPlaying: false, frameHostname: location.hostname};
   };
 
   const pauseAndMuteMedia = () => {
     let count = 0;
-    for (const el of document.querySelectorAll('video, audio')) {
+    for (const el of queryAllDeep('video, audio')) {
       try {
         el.muted = true;
         el.pause();
@@ -1419,7 +1651,7 @@
 
   const extractDirectMedia = () => {
     const urls = [];
-    for (const el of document.querySelectorAll('video, source')) {
+    for (const el of queryAllDeep('video, source')) {
       const src = el.currentSrc || el.src || el.getAttribute('src') || '';
       if (src && /^https?:\/\//i.test(src)) {
         urls.push({
@@ -1440,6 +1672,8 @@
     buildGroupSelector,
     normalizeHostKey,
     detectCaptcha,
+    detectDeadPlayer,
+    getMediaPlaybackState,
     detectAllInFrame,
     readState,
     highlightElement,

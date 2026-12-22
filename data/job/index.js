@@ -242,7 +242,7 @@ ${timingObjects.map(([id, a]) => {
     total: segments.length
   };
 
-  const myGet = new MyGet();
+  const myGet = new MyGet({...MyGet.OPTIONS});
   myGet.meta['base-codec'] = codec;
 
   // stats
@@ -261,6 +261,10 @@ ${timingObjects.map(([id, a]) => {
     'thread-timeout': MyGet.OPTIONS['thread-timeout'],
     'error-tolerance': MyGet.OPTIONS['error-tolerance']
   }));
+
+  if (Number.isInteger(autoOptions?.threads) && autoOptions.threads >= 1) {
+    myGet.options.threads = Math.min(myGet.options.threads, autoOptions.threads);
+  }
 
   // instead of breaking, let the user retry (fail cleanly in auto mode)
   myGet.options['error-handler'] = isAuto ? () => Promise.resolve(undefined) : (e, source, href) => {

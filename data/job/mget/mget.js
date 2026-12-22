@@ -76,7 +76,7 @@ self.MemoryWriter = BasicWriter;
 /* a basic multi-thread, multi segment Get implementation */
 class MGet {
   constructor(options = MGet.OPTIONS) {
-    this.options = options;
+    this.options = {...options};
     this.controller = new AbortController();
     this.actives = 0;
     this.sizes = new Map(); // track segment offsets
